@@ -294,8 +294,8 @@ with tab_map:
             var zoom = {map_zoom};
             var map = L.map('national_map').setView(center, zoom);
 
-            // 100% Free OpenStreetMap Global Tiles (Never requires an API key)
-            L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            // 100% Free OpenStreetMap Global Tiles (Double braces for Python f-string escaping)
+            L.tileLayer('https://tile.openstreetmap.org/{{z}}/{{x}}/{{y}}.png', {
                 maxZoom: 18,
                 attribution: '&copy; OpenStreetMap contributors'
             }).addTo(map);
