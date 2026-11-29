@@ -295,10 +295,10 @@ with tab_map:
             var map = L.map('national_map').setView(center, zoom);
 
             // 100% Free OpenStreetMap Global Tiles (Double braces for Python f-string escaping)
-            L.tileLayer('https://tile.openstreetmap.org/{{z}}/{{x}}/{{y}}.png', {
+            L.tileLayer('https://tile.openstreetmap.org/{{z}}/{{x}}/{{y}}.png', {{
                 maxZoom: 18,
                 attribution: '&copy; OpenStreetMap contributors'
-            }).addTo(map);
+            }}).addTo(map);
 
             var zones = {json.dumps(filtered_zones)};
             
