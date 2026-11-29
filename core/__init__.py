@@ -1,0 +1,1 @@
+# SafeHaven core package

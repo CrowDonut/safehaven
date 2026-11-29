@@ -25,7 +25,14 @@ import math
 from datetime import datetime
 
 # Import Pan-India dataset and protocols
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
+# Robust path resolution for both local and Streamlit Cloud environments
+_repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
+if _repo_root not in sys.path:
+    sys.path.insert(0, _repo_root)
+# Also add /mount/src/safehaven explicitly for Streamlit Cloud
+_cloud_root = '/mount/src/safehaven'
+if os.path.exists(_cloud_root) and _cloud_root not in sys.path:
+    sys.path.insert(0, _cloud_root)
 from core.pan_india_data import ALL_INDIA_DISASTER_ZONES, DISASTER_ASSISTANT_PROTOCOLS, LIVE_DISASTER_NEWS
 
 # -----------------------------------------------------------------------------
