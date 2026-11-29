@@ -5,6 +5,14 @@ Comprehensive Pan-India Real-Time Disaster Response Platform
 Aligned with:
   • UN SDG 11: Sustainable & Resilient Cities
   • UN SDG 13: Climate Action & Disaster Preparedness
+
+Features:
+- Pan-India Dense Disaster Mapping (50+ Real Zones) with OpenStreetMap
+- Personalized "Disaster-Specific Action Assistant" (Flood, Cyclone, Landslide, Earthquake, Heatwave)
+- Verified Emergency Shelter Database with Direct Helplines
+- Real-Time Citizen Emergency Rescue Queue (SOS)
+- Live National Disaster News & Official Bulletins
+- Airdrop & Emergency Supply Packs
 """
 
 import streamlit as st
@@ -16,12 +24,12 @@ import random
 import math
 from datetime import datetime
 
-# Import Pan-India dataset and core engine
+# Import Pan-India dataset and protocols
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
-from core.pan_india_data import ALL_INDIA_DISASTER_ZONES, LIVE_DISASTER_NEWS
+from core.pan_india_data import ALL_INDIA_DISASTER_ZONES, DISASTER_ASSISTANT_PROTOCOLS, LIVE_DISASTER_NEWS
 
 # -----------------------------------------------------------------------------
-# 1. PAGE SETUP & CLEAN ENTERPRISE STYLING
+# 1. PAGE SETUP & CLEAN CIVIC STYLING
 # -----------------------------------------------------------------------------
 st.set_page_config(
     page_title="SafeHaven India | National Disaster Management Portal",
@@ -30,7 +38,7 @@ st.set_page_config(
     initial_sidebar_state="expanded"
 )
 
-# Professional Civic Design (No AI look, clean government/FEMA authority aesthetics)
+# Professional Civic Design (Clean Government / Relief Portal Aesthetic)
 st.markdown("""
 <style>
     @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap');
@@ -99,6 +107,7 @@ st.markdown("""
     .pill-green { background: #dcfce7; color: #166534; }
     .pill-yellow { background: #fef3c7; color: #92400e; }
     .pill-blue { background: #e0f2fe; color: #075985; }
+    .pill-purple { background: #f3e8ff; color: #6b21a8; }
 
     /* News Cards */
     .news-card {
@@ -110,8 +119,16 @@ st.markdown("""
         border-left: 4px solid #dc2626;
         transition: transform 0.15s ease;
     }
-    .news-card:hover {
-        transform: translateX(3px);
+    .news-card:hover { transform: translateX(3px); }
+
+    /* Assistant Card */
+    .assistant-card {
+        background: #ffffff;
+        border: 1px solid #cbd5e1;
+        border-radius: 12px;
+        padding: 20px;
+        margin-bottom: 16px;
+        box-shadow: 0 2px 6px rgba(0,0,0,0.04);
     }
 </style>
 """, unsafe_allow_html=True)
@@ -122,16 +139,20 @@ st.markdown("""
 if "selected_state_filter" not in st.session_state:
     st.session_state.selected_state_filter = "All India (Nationwide Overview)"
 
+if "selected_hazard_filter" not in st.session_state:
+    st.session_state.selected_hazard_filter = "All Hazards"
+
 if "citizen_sos_reports" not in st.session_state:
     st.session_state.citizen_sos_reports = [
-        {"id": "SOS-IN-901", "time": "6 mins ago", "location": "Puri Waterfront & Pilgrim Town, Odisha", "people": 5, "need": "Elderly stretcher transport & potable water", "phone": "+91 98310 xxxxx", "status": "NDRF Inflatable Boat Dispatched"},
-        {"id": "SOS-IN-900", "time": "18 mins ago", "location": "Silchar Barak Valley, Assam", "people": 11, "need": "First floor flooded, need baby milk and dry rations", "phone": "+91 94350 xxxxx", "status": "Local SDRF En Route"},
-        {"id": "SOS-IN-899", "time": "32 mins ago", "location": "Meppadi & Chooralmala, Wayanad, Kerala", "people": 7, "need": "Mudslide cut off access road, need air-drop rations", "phone": "+91 98470 xxxxx", "status": "Air Force Utility Helicopter Assigned"},
-        {"id": "SOS-IN-898", "time": "45 mins ago", "location": "Kurla Central Lowlands, Mumbai, Maharashtra", "people": 4, "need": "Power cut & water entered ground floor", "phone": "+91 98200 xxxxx", "status": "Relocated to BKC Dome"}
+        {"id": "SOS-IN-901", "time": "5 mins ago", "location": "Puri Waterfront & Pilgrim Town, Odisha", "people": 5, "need": "Elderly stretcher transport & potable water", "phone": "+91 98310 xxxxx", "status": "NDRF Inflatable Boat Dispatched"},
+        {"id": "SOS-IN-900", "time": "16 mins ago", "location": "Silchar Barak Valley, Assam", "people": 11, "need": "First floor flooded, need baby milk and dry rations", "phone": "+91 94350 xxxxx", "status": "Local SDRF En Route"},
+        {"id": "SOS-IN-899", "time": "30 mins ago", "location": "Meppadi & Chooralmala, Wayanad, Kerala", "people": 7, "need": "Mudslide cut off access road, need air-drop rations", "phone": "+91 98470 xxxxx", "status": "Air Force Utility Helicopter Assigned"},
+        {"id": "SOS-IN-898", "time": "42 mins ago", "location": "Kurla Central Lowlands, Mumbai, Maharashtra", "people": 4, "need": "Power cut & water entered ground floor", "phone": "+91 98200 xxxxx", "status": "Relocated to BKC Dome"},
+        {"id": "SOS-IN-897", "time": "55 mins ago", "location": "Singhnagar & Budameru Canal, Vijayawada, AP", "people": 8, "need": "Ground floor submerged, family on terrace", "phone": "+91 98480 xxxxx", "status": "Rescue Boat En Route"}
     ]
 
 # -----------------------------------------------------------------------------
-# 3. SIDEBAR: STATE FILTER & OFFICIAL EMERGENCY DIRECTORY
+# 3. SIDEBAR: STATE & HAZARD FILTERS + OFFICIAL HELPLINES
 # -----------------------------------------------------------------------------
 with st.sidebar:
     st.image("https://img.icons8.com/color/96/india.png", width=54)
@@ -142,37 +163,49 @@ with st.sidebar:
     all_states = sorted(list(set(z["state"] for z in ALL_INDIA_DISASTER_ZONES)))
     state_choices = ["All India (Nationwide Overview)"] + all_states
     
-    st.markdown("### 🇮🇳 Select Operational Region")
-    picked_state = st.selectbox("Filter Disaster Monitoring Territory:", state_choices, index=state_choices.index(st.session_state.selected_state_filter))
+    st.markdown("### 🇮🇳 Territory Filter")
+    picked_state = st.selectbox("Select State / Region:", state_choices, index=state_choices.index(st.session_state.selected_state_filter))
     
     if picked_state != st.session_state.selected_state_filter:
         st.session_state.selected_state_filter = picked_state
         st.rerun()
 
+    # Hazard Type Filter
+    all_hazards = ["All Hazards", "Flood", "Cyclone", "Landslide", "Heatwave"]
+    picked_hazard = st.selectbox("Filter by Disaster Type:", all_hazards, index=all_hazards.index(st.session_state.selected_hazard_filter))
+    if picked_hazard != st.session_state.selected_hazard_filter:
+        st.session_state.selected_hazard_filter = picked_hazard
+        st.rerun()
+
     st.markdown("---")
-    st.markdown("### 🚨 National Emergency Helpline Numbers")
+    st.markdown("### 🚨 24x7 Official Emergency Lines")
     st.markdown("""
     - **National Emergency Response Support:** 👉 **`112`**
-    - **National Disaster Management Authority (NDMA):** 👉 **`011-26701728`**
-    - **NDRF HQ 24x7 Control Room:** 👉 **`011-24363260`**
-    - **Ambulance Services:** 👉 **`108`**
-    - **Disaster Management Services (State):** 👉 **`1070`**
-    - **District Emergency Operation Center (DEOC):** 👉 **`1077`**
+    - **NDMA National Control Room:** 👉 **`011-26701728`**
+    - **NDRF 24x7 Disaster HQ:** 👉 **`011-24363260`**
+    - **Ambulance Triage Services:** 👉 **`108`**
+    - **State Disaster Management (SDMA):** 👉 **`1070`**
+    - **District Emergency Operations (DEOC):** 👉 **`1077`**
     """)
-    st.caption("All numbers are toll-free and functional across all telecom operators across India.")
+    st.caption("All lines are toll-free and functional across all telecom networks in India.")
 
-# Filter Data according to state choice
+# Apply Filters
+filtered_zones = ALL_INDIA_DISASTER_ZONES
+if st.session_state.selected_state_filter != "All India (Nationwide Overview)":
+    filtered_zones = [z for z in filtered_zones if z["state"] == st.session_state.selected_state_filter]
+
+if st.session_state.selected_hazard_filter != "All Hazards":
+    filtered_zones = [z for z in filtered_zones if z.get("disaster_type") == st.session_state.selected_hazard_filter]
+
 if st.session_state.selected_state_filter == "All India (Nationwide Overview)":
-    filtered_zones = ALL_INDIA_DISASTER_ZONES
-    map_center = [22.5937, 78.9629] # Center of India
+    map_center = [22.5937, 78.9629]
     map_zoom = 5
 else:
-    filtered_zones = [z for z in ALL_INDIA_DISASTER_ZONES if z["state"] == st.session_state.selected_state_filter]
-    map_center = [filtered_zones[0]["lat"], filtered_zones[0]["lon"]]
+    map_center = [filtered_zones[0]["lat"], filtered_zones[0]["lon"]] if filtered_zones else [22.5937, 78.9629]
     map_zoom = 8
 
 # -----------------------------------------------------------------------------
-# 4. NATIONAL TOP BANNER & METRICS
+# 4. TOP CIVIC BANNER & METRICS
 # -----------------------------------------------------------------------------
 st.markdown(f"""
 <div class="nat-header">
@@ -182,7 +215,7 @@ st.markdown(f"""
         <span style="font-size:0.85rem; opacity:0.85; margin-left:14px;">| Live Common Operating Picture (COP)</span>
     </div>
     <div style="font-size:0.85rem; color:#cbd5e1;">
-        Territory: <strong style="color:#ffffff;">{st.session_state.selected_state_filter}</strong> &nbsp;|&nbsp; Active Monitored Points: <strong style="color:#ffffff;">{len(filtered_zones)}</strong>
+        Territory: <strong style="color:#ffffff;">{st.session_state.selected_state_filter}</strong> &nbsp;|&nbsp; Threat Filter: <strong style="color:#ffffff;">{st.session_state.selected_hazard_filter}</strong> &nbsp;|&nbsp; Active Zones: <strong style="color:#ffffff;">{len(filtered_zones)}</strong>
     </div>
 </div>
 """, unsafe_allow_html=True)
@@ -191,7 +224,7 @@ st.markdown(f"""
 c_tit, c_sdg = st.columns([3, 1])
 with c_tit:
     st.title("🛡️ National Disaster Early Warning, Evacuation & Relief Portal")
-    st.markdown("Real-time decision support mapping, verified high-ground shelter allocation, and emergency community SOS feed across India.")
+    st.markdown("Real-time decision support mapping, verified high-ground shelter allocation, customized survival protocols, and emergency community SOS assistance across India.")
 with c_sdg:
     st.markdown("""
     <div style="background:#f8fafc; border:1px solid #cbd5e1; padding:8px 12px; border-radius:8px; text-align:center;">
@@ -247,10 +280,11 @@ with m4:
 st.write("")
 
 # -----------------------------------------------------------------------------
-# 5. CORE INTERACTIVE WORKSPACES (TABS)
+# 5. CORE WORKSPACES (TABS)
 # -----------------------------------------------------------------------------
-tab_map, tab_news, tab_shelters, tab_sos, tab_airdrop = st.tabs([
+tab_map, tab_assistant, tab_news, tab_shelters, tab_sos, tab_airdrop = st.tabs([
     "🗺️ Pan-India Live Interactive Map",
+    "🎯 Disaster-Specific Action Assistant",
     "📰 Live Disaster News & Official Bulletins",
     "🏥 Find Verified Shelters Across India",
     "🆘 Citizen Emergency Rescue Queue",
@@ -258,13 +292,13 @@ tab_map, tab_news, tab_shelters, tab_sos, tab_airdrop = st.tabs([
 ])
 
 # =============================================================================
-# WORKSPACE 1: NATIONWIDE INTERACTIVE MAP
+# WORKSPACE 1: PAN-INDIA DENSE INTERACTIVE MAP
 # =============================================================================
 with tab_map:
     st.markdown("### 🗺️ Pan-India Disaster Early Warning & Shelter Map")
-    st.caption("Displays real-time floodplains, coastal storm surge zones, landslide corridors, and verified government emergency shelters across the country.")
+    st.caption("Displays 50+ real-time floodplains, coastal storm surge zones, landslide corridors, and verified government emergency shelters across the country.")
 
-    # High-density Interactive Leaflet Map
+    # High-density Interactive Leaflet Map with OpenStreetMap
     map_html = f"""
     <!DOCTYPE html>
     <html>
@@ -317,14 +351,14 @@ with tab_map:
 
                 hazMarker.bindPopup(
                     "<strong style='font-size:14px; color:#b91c1c;'>🚨 " + z.name + " (" + z.state + ")</strong><br/>" +
-                    "• Hazard Type: <strong>" + z.hazard + "</strong><br/>" +
-                    "• Severity: <strong>" + z.severity + "</strong><br/>" +
+                    "• Disaster Type: <strong>" + (z.disaster_type || 'Natural Hazard') + "</strong><br/>" +
+                    "• Hazard: <strong>" + z.hazard + "</strong><br/>" +
                     "• Population at Risk: <strong>" + z.pop_at_risk.toLocaleString() + " citizens</strong><br/>" +
                     "• Alert Level: <span style='background:#fee2e2; color:#991b1b; padding:2px 6px; border-radius:4px; font-weight:bold;'>" + z.status + "</span><br/>" +
-                    "• State Helpline: <strong>" + z.helpline + "</strong>"
+                    "• State Helpline: <strong>" + z.helpline + " / 112</strong>"
                 );
 
-                // 2. Verified Safe Shelter Marker (Green Circle with slight offset for visibility)
+                // 2. Verified Safe Shelter Marker (Green Circle)
                 var shelterOffsetLat = z.lat + 0.035;
                 var shelterOffsetLon = z.lon + 0.035;
                 
@@ -340,8 +374,7 @@ with tab_map:
                 shMarker.bindPopup(
                     "<strong style='font-size:14px; color:#15803d;'>🏥 " + z.shelter_near + "</strong><br/>" +
                     "• State: <strong>" + z.state + "</strong><br/>" +
-                    "• Total Beds: <strong>" + z.shelter_cap.toLocaleString() + "</strong><br/>" +
-                    "• Free Beds Available: <strong style='color:#15803d;'>" + z.shelter_free.toLocaleString() + "</strong><br/>" +
+                    "• Free Beds Available: <strong style='color:#15803d;'>" + z.shelter_free.toLocaleString() + "</strong> / " + z.shelter_cap.toLocaleString() + "<br/>" +
                     "• Facilities: <strong>Free Meals, Doctors, Power Backup</strong><br/>" +
                     "• Emergency Helpline: <strong>" + z.helpline + " / 112</strong>"
                 );
@@ -362,7 +395,55 @@ with tab_map:
     st.info("💡 **Tip:** Click on any marker on the map to view live threat levels, nearest emergency shelter capacity, and direct state helplines.")
 
 # =============================================================================
-# WORKSPACE 2: LIVE DISASTER NEWS & OFFICIAL BULLETINS
+# WORKSPACE 2: DISASTER-SPECIFIC ACTION ASSISTANT (USER'S KEY SUGGESTION)
+# =============================================================================
+with tab_assistant:
+    st.markdown("### 🎯 Disaster-Specific Action Assistant & Immediate Survival Protocols")
+    st.write("Different disasters demand completely different life-saving responses. Select the exact crisis you or your community are currently facing to receive targeted, step-by-step guidance, essential emergency kit items, and tailored SOS recommendations:")
+
+    chosen_disaster = st.radio(
+        "👉 What disaster are you or your family currently facing?",
+        ["Flood", "Cyclone", "Landslide", "Earthquake", "Heatwave"],
+        horizontal=True
+    )
+
+    proto = DISASTER_ASSISTANT_PROTOCOLS[chosen_disaster]
+
+    st.markdown(f"""
+    <div class="assistant-card" style="border-left:6px solid {proto['color']};">
+        <h3 style="margin:0 0 12px 0; color:#0f172a;">{proto['title']}</h3>
+    </div>
+    """, unsafe_allow_html=True)
+
+    ast_col1, ast_col2 = st.columns([1.6, 1])
+    with ast_col1:
+        st.markdown("#### ⚡ Immediate Life-Saving Steps (Do These Right Now):")
+        for step in proto["immediate_steps"]:
+            st.markdown(f"- {step}")
+
+        st.markdown("---")
+        st.markdown(f"#### 🆘 Recommended SOS Request for {chosen_disaster}:")
+        st.info(f"💡 If submitting an emergency request for {chosen_disaster}, request: **{proto['sos_recommended']}**.")
+
+    with ast_col2:
+        st.markdown("#### 🎒 Emergency Survival Go-Bag (Pack Immediately):")
+        st.write("Keep these packed in a waterproof backpack near your door:")
+        for it in proto["kit_items"]:
+            st.markdown(f"""
+            <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; padding:8px 12px; margin-bottom:6px; font-size:0.88rem; color:#334155;">
+                ✓ <strong>{it}</strong>
+            </div>
+            """, unsafe_allow_html=True)
+
+        st.markdown("""
+        <div style="background:#fef2f2; border:1px solid #fecaca; border-radius:8px; padding:12px; margin-top:14px;">
+            <strong style="color:#991b1b;">📞 Immediate Emergency Dispatch:</strong><br/>
+            <span style="font-size:0.88rem; color:#7f1d1d;">Call <strong>112</strong> (National) or <strong>1070</strong> (State Disaster Authority). Lines are toll-free.</span>
+        </div>
+        """, unsafe_allow_html=True)
+
+# =============================================================================
+# WORKSPACE 3: LIVE DISASTER NEWS & OFFICIAL BULLETINS
 # =============================================================================
 with tab_news:
     st.markdown("### 📰 Real-Time Disaster News & Official Alerts Feed")
@@ -410,7 +491,7 @@ with tab_news:
         """, unsafe_allow_html=True)
 
 # =============================================================================
-# WORKSPACE 3: FIND VERIFIED SHELTERS ACROSS INDIA
+# WORKSPACE 4: FIND VERIFIED SHELTERS ACROSS INDIA
 # =============================================================================
 with tab_shelters:
     st.markdown("### 🏥 Find Safe Relief Shelters by State")
@@ -424,7 +505,7 @@ with tab_shelters:
                 <span class="pill pill-green">{z['shelter_free']:,} free beds available</span>
             </div>
             <div style="font-size:0.88rem; color:#475569; margin:6px 0;">
-                📍 Territory: <strong>{z['state']}</strong> &nbsp;|&nbsp; Serving Vulnerable Area: <em>{z['name']}</em>
+                📍 Territory: <strong>{z['state']}</strong> &nbsp;|&nbsp; Serving Vulnerable Area: <em>{z['name']}</em> &nbsp;|&nbsp; Disaster: <strong>{z.get('disaster_type', 'General Hazard')}</strong>
             </div>
             <div style="font-size:0.85rem; color:#166534;">
                 ✓ <strong>Total Capacity:</strong> {z['shelter_cap']:,} beds &nbsp;|&nbsp; 
@@ -438,7 +519,7 @@ with tab_shelters:
         """, unsafe_allow_html=True)
 
 # =============================================================================
-# WORKSPACE 4: CITIZEN EMERGENCY RESCUE QUEUE
+# WORKSPACE 5: CITIZEN EMERGENCY RESCUE QUEUE
 # =============================================================================
 with tab_sos:
     st.markdown("### 🆘 Emergency Rescue, Boat & Food Assistance Queue")
@@ -451,6 +532,7 @@ with tab_sos:
             user_name = st.text_input("Name of Stranded Person / Family Head", placeholder="e.g. Subhashish Nayak")
             user_phone = st.text_input("Mobile Phone Number (Keep on power saver)", placeholder="e.g. 98610 xxxxx")
             user_state = st.selectbox("Select State / Region", all_states)
+            user_disaster_type = st.selectbox("Current Disaster Threat", ["Flood / Inundation", "Cyclone / Heavy Winds", "Landslide / Road Cut-Off", "Earthquake Trapped", "Extreme Heatwave"])
             user_landmark = st.text_area("Exact Village / Street / Nearest Landmark / Water Depth", placeholder="e.g. Near Jagannath Temple, Ward No 4, water reached 3 feet, elderly person needs evacuation")
             people_cnt = st.number_input("Number of Stranded Persons", 1, 100, 4)
             
@@ -467,7 +549,7 @@ with tab_sos:
                 st.session_state.citizen_sos_reports.insert(0, {
                     "id": new_ticket,
                     "time": "Just now",
-                    "location": f"{user_landmark[:40]}, {user_state}",
+                    "location": f"{user_landmark[:40]}, {user_state} ({user_disaster_type})",
                     "people": people_cnt,
                     "need": ", ".join(help_types) if help_types else "Immediate rescue",
                     "phone": user_phone,
@@ -497,7 +579,7 @@ with tab_sos:
             """, unsafe_allow_html=True)
 
 # =============================================================================
-# WORKSPACE 5: AERIAL AIRDROP & EMERGENCY PACKS
+# WORKSPACE 6: AERIAL AIRDROP & EMERGENCY PACKS
 # =============================================================================
 with tab_airdrop:
     st.markdown("### 🚁 Emergency Humanitarian Airlift & Boat Supply Packs")
