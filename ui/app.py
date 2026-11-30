@@ -42,6 +42,13 @@ from core.live_disasters import (
     fetch_reliefweb_india_disasters,
     compute_zone_resource_needs,
 )
+from core.relief_dispatch import (
+    build_sos_dispatch_email,
+    get_relief_authority,
+    load_sos_queue,
+    save_sos_queue,
+    send_smtp_dispatch,
+)
 
 # -----------------------------------------------------------------------------
 # 1. PAGE SETUP & CLEAN CIVIC STYLING
@@ -181,14 +188,17 @@ if "selected_hazard_filter" not in st.session_state:
 if "rain_filter" not in st.session_state:
     st.session_state.rain_filter = "All Rainfall Levels"
 
+_SOS_QUEUE_FILE = os.path.join(_ROOT_DIR, "data", "sos_queue.json")
+_DEFAULT_SOS_REPORTS = [
+    {"id": "SOS-IN-901", "time": "5 mins ago", "state": "Odisha", "district": "Puri", "zone_name": "Puri & Konark Coastal Belt", "lat": 19.8135, "lon": 85.8312, "disaster_type": "Cyclone / Heavy Winds", "location": "Puri Waterfront & Pilgrim Town, Odisha", "people": 5, "need": "Elderly stretcher transport & potable water", "phone": "+91 98310 xxxxx", "status": "NDRF Inflatable Boat Dispatched"},
+    {"id": "SOS-IN-900", "time": "16 mins ago", "state": "Assam", "district": "Cachar", "zone_name": "Silchar Barak Valley", "lat": 24.8333, "lon": 92.7789, "disaster_type": "Flood / Inundation", "location": "Silchar Barak Valley, Assam", "people": 11, "need": "First floor flooded, need baby milk and dry rations", "phone": "+91 94350 xxxxx", "status": "Local SDRF En Route"},
+    {"id": "SOS-IN-899", "time": "30 mins ago", "state": "Kerala", "district": "Wayanad", "zone_name": "Wayanad (Meppadi, Mundakkai, Chooralmala)", "lat": 11.5534, "lon": 76.1260, "disaster_type": "Landslide / Road Cut-Off", "location": "Meppadi & Chooralmala, Wayanad, Kerala", "people": 7, "need": "Mudslide cut off access road, need air-drop rations", "phone": "+91 98470 xxxxx", "status": "Air Force Utility Helicopter Assigned"},
+    {"id": "SOS-IN-898", "time": "42 mins ago", "state": "Maharashtra", "district": "Mumbai", "zone_name": "Mumbai Coastal & Mithi River Basin", "lat": 19.0760, "lon": 72.8777, "disaster_type": "Flood / Inundation", "location": "Kurla Central Lowlands, Mumbai, Maharashtra", "people": 4, "need": "Power cut & water entered ground floor", "phone": "+91 98200 xxxxx", "status": "Relocated to BKC Dome"},
+    {"id": "SOS-IN-897", "time": "55 mins ago", "state": "Andhra Pradesh", "district": "NTR District", "zone_name": "Vijayawada & Krishna River Basin", "lat": 16.5062, "lon": 80.6480, "disaster_type": "Flood / Inundation", "location": "Singhnagar & Budameru Canal, Vijayawada, AP", "people": 8, "need": "Ground floor submerged, family on terrace", "phone": "+91 98480 xxxxx", "status": "Rescue Boat En Route"},
+]
+
 if "citizen_sos_reports" not in st.session_state:
-    st.session_state.citizen_sos_reports = [
-        {"id": "SOS-IN-901", "time": "5 mins ago", "location": "Puri Waterfront & Pilgrim Town, Odisha", "people": 5, "need": "Elderly stretcher transport & potable water", "phone": "+91 98310 xxxxx", "status": "NDRF Inflatable Boat Dispatched"},
-        {"id": "SOS-IN-900", "time": "16 mins ago", "location": "Silchar Barak Valley, Assam", "people": 11, "need": "First floor flooded, need baby milk and dry rations", "phone": "+91 94350 xxxxx", "status": "Local SDRF En Route"},
-        {"id": "SOS-IN-899", "time": "30 mins ago", "location": "Meppadi & Chooralmala, Wayanad, Kerala", "people": 7, "need": "Mudslide cut off access road, need air-drop rations", "phone": "+91 98470 xxxxx", "status": "Air Force Utility Helicopter Assigned"},
-        {"id": "SOS-IN-898", "time": "42 mins ago", "location": "Kurla Central Lowlands, Mumbai, Maharashtra", "people": 4, "need": "Power cut & water entered ground floor", "phone": "+91 98200 xxxxx", "status": "Relocated to BKC Dome"},
-        {"id": "SOS-IN-897", "time": "55 mins ago", "location": "Singhnagar & Budameru Canal, Vijayawada, AP", "people": 8, "need": "Ground floor submerged, family on terrace", "phone": "+91 98480 xxxxx", "status": "Rescue Boat En Route"}
-    ]
+    st.session_state.citizen_sos_reports = load_sos_queue(_SOS_QUEUE_FILE, _DEFAULT_SOS_REPORTS)
 
 # -----------------------------------------------------------------------------
 # 3. SIDEBAR: STATE & HAZARD FILTERS + OFFICIAL HELPLINES
@@ -498,6 +508,7 @@ with tab_map:
             var gdacsLayer = L.layerGroup().addTo(map);
             var rainRingLayer = L.layerGroup().addTo(map);
             var shelterLayer = L.layerGroup().addTo(map);
+            var sosLayer = L.layerGroup().addTo(map);
 
             var layerControl = L.control.layers(
                 {{ "OpenStreetMap": osmLayer }},
@@ -505,7 +516,8 @@ with tab_map:
                     "🚨 Disaster Hazard Zones": hazardLayer,
                     "🌍 Live GDACS UN Alerts": gdacsLayer,
                     "🌧️ Heavy Rain & Flood Forecast Rings": rainRingLayer,
-                    "🏥 Verified Safe Shelters": shelterLayer
+                    "🏥 Verified Safe Shelters": shelterLayer,
+                    "🆘 Citizen SOS Requests": sosLayer
                 }},
                 {{ collapsed: false }}
             ).addTo(map);
@@ -648,6 +660,30 @@ with tab_map:
                     "• Population Affected: <strong>" + ev.population_affected + "</strong><br/>" +
                     "• Details: " + ev.description + "<br/>" +
                     "<a href='" + ev.link + "' target='_blank' style='display:inline-block; margin-top:6px; color:#0284c7; font-weight:bold;'>🔗 View Official GDACS Bulletin &rarr;</a>" +
+                    "</div>"
+                );
+            }}
+
+            // 4. Active Citizen SOS Rescue Requests Layer
+            var sosReports = {json.dumps(st.session_state.citizen_sos_reports)};
+            for (var s = 0; s < sosReports.length; s++) {{
+                var sr = sosReports[s];
+                if (!sr.lat || !sr.lon) continue;
+                var sosMarker = L.marker([sr.lat, sr.lon], {{
+                    icon: L.divIcon({{
+                        className: 'sos-badge',
+                        html: "<div style='background:#dc2626;color:#fff;font-weight:800;font-size:10px;padding:2px 5px;border-radius:4px;border:2px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,0.4);'>SOS</div>",
+                        iconSize: [34, 20],
+                        iconAnchor: [17, 10]
+                    }})
+                }}).addTo(sosLayer);
+
+                sosMarker.bindPopup(
+                    "<div style='min-width:230px; font-size:12.5px; line-height:1.45;'>" +
+                    "<strong style='color:#dc2626;'>🆘 " + sr.id + " — " + sr.location + "</strong><br/>" +
+                    "• Stranded: <strong>" + sr.people + " citizens</strong><br/>" +
+                    "• Urgent Need: <strong>" + sr.need + "</strong><br/>" +
+                    "• Status: <strong>" + sr.status + "</strong>" +
                     "</div>"
                 );
             }}
@@ -897,50 +933,127 @@ with tab_shelters:
         """, unsafe_allow_html=True)
 
 # =============================================================================
-# WORKSPACE 5: CITIZEN EMERGENCY RESCUE QUEUE
+# WORKSPACE 5: CITIZEN EMERGENCY RESCUE QUEUE & STATE RELIEF DISPATCH
 # =============================================================================
 with tab_sos:
-    st.markdown("### 🆘 Emergency Rescue, Boat & Food Assistance Queue")
-    st.write("Stranded citizens, village panchayats, and volunteers can submit immediate distress requests.")
+    st.markdown("### 🆘 Emergency Rescue, Boat & Food Assistance — Direct State/City Relief Dispatch")
+    st.write("Select your State & City/Zone, specify urgent requirements, and dispatch an official SOS alert directly to the respective **State Disaster Management Authority (SDMA / SEOC)** and **NDRF Battalion**.")
 
-    sos_col1, sos_col2 = st.columns([1, 1])
+    sos_col1, sos_col2 = st.columns([1.05, 1])
     with sos_col1:
+        st.markdown("#### 📝 Register & Route Emergency SOS")
+        user_state = st.selectbox("1. Select State / UT", all_states, key="sos_state_pick")
+        state_zones = [z for z in enriched_zones if z["state"] == user_state]
+        zone_options = [f"{z['name']} ({z.get('district', '')})" for z in state_zones]
+        picked_zone_idx = st.selectbox(
+            "2. Select City / District / Monitored Zone",
+            range(len(state_zones)),
+            format_func=lambda idx: zone_options[idx],
+            key="sos_zone_pick",
+        ) if state_zones else None
+        selected_sos_zone = state_zones[picked_zone_idx] if picked_zone_idx is not None else None
+
+        target_auth = get_relief_authority(user_state)
+        st.info(
+            f"📡 **Auto-Routed Relief Force for {user_state}:**\n\n"
+            f"• **Authority:** {target_auth['agency']}\n"
+            f"• **Control Room Email:** `{target_auth['email']}` (CC: `hq.ndrf@nic.in`)\n"
+            f"• **Assigned NDRF:** {target_auth['ndrf']} | **Helpline:** `{target_auth['helpline']} / 112`"
+        )
+
         with st.form("national_sos_form"):
-            st.markdown("#### 📝 Register Emergency Rescue Request")
             user_name = st.text_input("Name of Stranded Person / Family Head", placeholder="e.g. Subhashish Nayak")
-            user_phone = st.text_input("Mobile Phone Number (Keep on power saver)", placeholder="e.g. 98610 xxxxx")
-            user_state = st.selectbox("Select State / Region", all_states)
+            user_phone = st.text_input("Mobile Phone Number (Keep on power saver)", placeholder="e.g. +91 98610 xxxxx")
             user_disaster_type = st.selectbox("Current Disaster Threat", ["Flood / Inundation", "Cyclone / Heavy Winds", "Landslide / Road Cut-Off", "Earthquake Trapped", "Extreme Heatwave"])
             user_landmark = st.text_area("Exact Village / Street / Nearest Landmark / Water Depth", placeholder="e.g. Near Jagannath Temple, Ward No 4, water reached 3 feet, elderly person needs evacuation")
-            people_cnt = st.number_input("Number of Stranded Persons", 1, 100, 4)
-            
+            people_cnt = st.number_input("Number of Stranded Persons", 1, 500, 4)
+
             help_types = st.multiselect("Urgent Requirements", [
                 "Inflatable rescue boat (Water too deep)",
                 "Elderly or patient stretcher / Ambulance transfer",
                 "Clean drinking water & cooked food packets",
                 "Infant baby formula / Milk powder",
-                "Essential medicines (Insulin, BP, Dialysis patient)"
+                "Essential medicines (Insulin, BP, Dialysis patient)",
+                "Helicopter airdrop (Road cut off)",
             ], default=["Clean drinking water & cooked food packets"])
 
-            if st.form_submit_button("🚨 Send Immediate Rescue SOS", type="primary", use_container_width=True):
-                new_ticket = f"SOS-IN-{random.randint(910, 999)}"
-                st.session_state.citizen_sos_reports.insert(0, {
-                    "id": new_ticket,
+            with st.expander("⚙️ Optional: Direct SMTP Auto-Email Configuration"):
+                st.caption("Configure SMTP (e.g. Gmail App Password) to send immediately without opening your email app, or leave blank to use one-click Email Client / Dispatch Brief.")
+                smtp_host = st.text_input("SMTP Host", value=os.environ.get("SAFEHAVEN_SMTP_HOST", "smtp.gmail.com"))
+                smtp_port = st.number_input("SMTP Port", value=int(os.environ.get("SAFEHAVEN_SMTP_PORT", 587)), step=1)
+                smtp_user = st.text_input("Sender Email", value=os.environ.get("SAFEHAVEN_SMTP_USER", ""))
+                smtp_pass = st.text_input("App Password", value=os.environ.get("SAFEHAVEN_SMTP_PASS", ""), type="password")
+
+            if st.form_submit_button("🚨 Register SOS & Prepare Relief Force Dispatch", type="primary", use_container_width=True):
+                new_ticket_id = f"SOS-IN-{random.randint(910, 9999)}"
+                zone_label = selected_sos_zone["name"] if selected_sos_zone else user_state
+                district_label = selected_sos_zone.get("district", "") if selected_sos_zone else ""
+                landmark_clean = user_landmark.strip() or zone_label
+                new_ticket = {
+                    "id": new_ticket_id,
                     "time": "Just now",
-                    "location": f"{user_landmark[:40]}, {user_state} ({user_disaster_type})",
-                    "people": people_cnt,
+                    "created_at": datetime.now().strftime("%d %b %Y, %I:%M %p IST"),
+                    "caller_name": user_name.strip() or "Citizen Reporter",
+                    "state": user_state,
+                    "district": district_label,
+                    "zone_name": zone_label,
+                    "lat": selected_sos_zone["lat"] if selected_sos_zone else None,
+                    "lon": selected_sos_zone["lon"] if selected_sos_zone else None,
+                    "disaster_type": user_disaster_type,
+                    "landmark": landmark_clean,
+                    "location": f"{landmark_clean[:45]}, {district_label}, {user_state}",
+                    "people": int(people_cnt),
                     "need": ", ".join(help_types) if help_types else "Immediate rescue",
-                    "phone": user_phone,
-                    "status": "Received by State Control Center"
-                })
-                st.success(f"Emergency Ticket **{new_ticket}** registered! District disaster coordinators have been notified.")
-                st.rerun()
+                    "phone": user_phone.strip() or "Not provided",
+                    "status": f"Routed to {target_auth['agency']}",
+                }
+
+                dispatch = build_sos_dispatch_email(new_ticket, selected_sos_zone)
+                if smtp_user and smtp_pass:
+                    ok, smtp_msg = send_smtp_dispatch(
+                        to_email=dispatch["to"],
+                        subject=dispatch["subject"],
+                        body=dispatch["body"],
+                        smtp_host=smtp_host,
+                        smtp_port=int(smtp_port),
+                        smtp_user=smtp_user,
+                        smtp_password=smtp_pass,
+                        cc_email=dispatch["cc"],
+                    )
+                    if ok:
+                        new_ticket["status"] = f"Emailed to {target_auth['email']}"
+                        st.success(f"✅ {smtp_msg}")
+                    else:
+                        st.warning(f"⚠️ {smtp_msg} — Use the one-click email button below.")
+
+                st.session_state.citizen_sos_reports.insert(0, new_ticket)
+                save_sos_queue(_SOS_QUEUE_FILE, st.session_state.citizen_sos_reports)
+                st.session_state.last_sos_dispatch = dispatch
+                st.success(f"Emergency Ticket **{new_ticket_id}** saved & plotted on map! Click below to email **{target_auth['email']}**.")
+
+        if "last_sos_dispatch" in st.session_state:
+            d = st.session_state.last_sos_dispatch
+            st.markdown("#### 📤 Dispatch Action Ready")
+            dc1, dc2 = st.columns(2)
+            with dc1:
+                st.link_button(f"📧 Email {d['to']}", d["mailto_url"], use_container_width=True, type="primary")
+            with dc2:
+                st.download_button(
+                    "📄 Download Dispatch Brief (.txt)",
+                    data=d["body"],
+                    file_name="sos_dispatch_brief.txt",
+                    mime="text/plain",
+                    use_container_width=True,
+                )
 
     with sos_col2:
-        st.markdown("#### 📋 Live Relief & Rescue Queue")
-        for report in st.session_state.citizen_sos_reports:
+        st.markdown("#### 📋 Persistent Relief & Rescue Queue (Map-Linked)")
+        for idx, report in enumerate(st.session_state.citizen_sos_reports):
+            rep_state = report.get("state", "India")
+            matching_zone = next((z for z in enriched_zones if z["name"] == report.get("zone_name")), None)
+            rep_dispatch = build_sos_dispatch_email(report, matching_zone)
             st.markdown(f"""
-            <div style="background:#ffffff; border:1px solid #e2e8f0; border-left:4px solid #dc2626; border-radius:8px; padding:14px; margin-bottom:12px;">
+            <div style="background:#ffffff; border:1px solid #e2e8f0; border-left:4px solid #dc2626; border-radius:8px; padding:14px; margin-bottom:8px;">
                 <div style="display:flex; justify-content:space-between; align-items:center;">
                     <strong style="color:#0f172a; font-size:0.95rem;">{report['id']} — {report['location']}</strong>
                     <span style="font-size:0.8rem; color:#64748b;">{report['time']}</span>
@@ -948,13 +1061,21 @@ with tab_sos:
                 <div style="font-size:0.86rem; color:#334155; margin:6px 0;">
                     👥 <strong>{report['people']} citizens stranded</strong><br/>
                     • Urgent Need: <span style="color:#b91c1c; font-weight:600;">{report['need']}</span><br/>
-                    • Contact: <code>{report['phone']}</code>
+                    • Contact: <code>{report['phone']}</code> &nbsp;|&nbsp; Authority: <code>{rep_dispatch['to']}</code>
                 </div>
                 <div>
                     <span class="pill pill-yellow">{report['status']}</span>
                 </div>
             </div>
             """, unsafe_allow_html=True)
+            ac1, ac2 = st.columns([1.4, 1])
+            with ac1:
+                st.link_button(f"📧 Mail {rep_state} Relief Force", rep_dispatch["mailto_url"], use_container_width=True)
+            with ac2:
+                if st.button("✅ Mark Dispatched", key=f"mark_disp_{report['id']}_{idx}", use_container_width=True):
+                    st.session_state.citizen_sos_reports[idx]["status"] = f"Dispatched to {rep_dispatch['agency']}"
+                    save_sos_queue(_SOS_QUEUE_FILE, st.session_state.citizen_sos_reports)
+                    st.rerun()
 
 # =============================================================================
 # WORKSPACE 6: DYNAMIC RELIEF & AIRDROP RESOURCE PLANNER
