@@ -37,6 +37,11 @@ from core.live_weather import (
     enrich_zones_with_weather,
     fetch_live_weather_batch,
 )
+from core.live_disasters import (
+    fetch_gdacs_live_events,
+    fetch_reliefweb_india_disasters,
+    compute_zone_resource_needs,
+)
 
 # -----------------------------------------------------------------------------
 # 1. PAGE SETUP & CLEAN CIVIC STYLING
@@ -150,11 +155,20 @@ st.markdown("""
 def load_live_weather():
     return fetch_live_weather_batch(ALL_INDIA_DISASTER_ZONES)
 
-# Load live weather AT MODULE LEVEL so weather_by_id is always available
-# for the enrichment step below (must NOT be inside the sidebar block)
-weather_by_id, weather_meta = load_live_weather()
+@st.cache_data(ttl=300, show_spinner="Fetching live GDACS disaster events...")
+def load_gdacs_events():
+    return fetch_gdacs_live_events()
 
-# Enrich ALL zones with live weather immediately — before any sidebar / filter code
+@st.cache_data(ttl=600, show_spinner="Fetching ReliefWeb India disaster reports...")
+def load_reliefweb():
+    return fetch_reliefweb_india_disasters()
+
+# Load all live data at module level (before sidebar / filter code)
+weather_by_id, weather_meta = load_live_weather()
+gdacs_events, gdacs_meta = load_gdacs_events()
+reliefweb_events, rw_meta = load_reliefweb()
+
+# Enrich ALL zones with live weather immediately
 enriched_zones = enrich_zones_with_weather(ALL_INDIA_DISASTER_ZONES, weather_by_id)
 
 
@@ -218,14 +232,20 @@ with st.sidebar:
         st.rerun()
 
     st.markdown("---")
-    st.markdown("### 🌦️ Live Weather Telemetry")
+    st.markdown("### 🌦️ Live Intelligence Feeds")
     if weather_meta.get("source") == "live_open_meteo":
-        st.success(f"🟢 **Open-Meteo Live**\n\nUpdated: {weather_meta['fetched_at']}")
+        st.success(f"🟢 **Open-Meteo Live** ({len(ALL_INDIA_DISASTER_ZONES)} zones)\n\nUpdated: {weather_meta['fetched_at']}")
     else:
-        st.warning(f"🟡 **Offline Fallback Mode**\n\nUpdated: {weather_meta['fetched_at']}")
+        st.warning(f"🟡 **Open-Meteo Fallback**\n\nUpdated: {weather_meta['fetched_at']}")
 
-    if st.button("🔄 Refresh Live Forecast", use_container_width=True):
+    gdacs_label = "🟢 **GDACS UN Feed Live**" if gdacs_meta.get("source") == "gdacs_live" else "🟡 **GDACS Fallback**"
+    rw_label = "🟢 **ReliefWeb UN Live**" if rw_meta.get("source") == "reliefweb_live" else "🟡 **ReliefWeb Fallback**"
+    st.caption(f"{gdacs_label} ({len(gdacs_events)} India events)\n\n{rw_label} ({len(reliefweb_events)} reports)")
+
+    if st.button("🔄 Refresh All Live Feeds", use_container_width=True):
         load_live_weather.clear()
+        load_gdacs_events.clear()
+        load_reliefweb.clear()
         st.rerun()
 
     st.markdown("---")
@@ -407,6 +427,10 @@ with tab_map:
             "shelter_near": z["shelter_near"],
             "shelter_cap": z["shelter_cap"],
             "shelter_free": z["shelter_free"],
+            "shelter_lat": z.get("shelter_lat", z["lat"] + 0.025),
+            "shelter_lon": z.get("shelter_lon", z["lon"] + 0.025),
+            "shelter_address": z.get("shelter_address", z["shelter_near"]),
+            "shelter_type": z.get("shelter_type", "Designated Shelter"),
             "status": z.get("effective_status", z["status"]),
             "base_status": z["status"],
             "escalated": z.get("escalated", False),
@@ -452,10 +476,11 @@ with tab_map:
         <div class="map-legend">
             <strong>Pan-India Live Map Legend:</strong><br/>
             🔴 <strong>Red / Orange Marker:</strong> Disaster Hazard Zone (Live-Escalated)<br/>
+            🟣 <strong>Diamond Marker:</strong> Live GDACS UN Global Disaster Alert<br/>
             🔵 <strong>Blue / Purple Ring:</strong> Heavy Rain &amp; Flood Forecast Footprint (24h)<br/>
             🌧️ <strong>Live Rain Radar:</strong> Toggle satellite radar in top-right layers<br/>
-            🟢 <strong>Green Marker:</strong> Verified Safe Shelter with Free Beds &amp; Food<br/>
-            📍 Click any marker for live rainfall, forecast, capacity &amp; helplines.
+            🟢 <strong>Green Marker:</strong> Verified Safe Shelter (Real Coordinates &amp; Beds)<br/>
+            📍 Click any marker for live telemetry, shelter navigation &amp; helplines.
         </div>
         <script>
             var center = {json.dumps(map_center)};
@@ -470,6 +495,7 @@ with tab_map:
             }}).addTo(map);
 
             var hazardLayer = L.layerGroup().addTo(map);
+            var gdacsLayer = L.layerGroup().addTo(map);
             var rainRingLayer = L.layerGroup().addTo(map);
             var shelterLayer = L.layerGroup().addTo(map);
 
@@ -477,6 +503,7 @@ with tab_map:
                 {{ "OpenStreetMap": osmLayer }},
                 {{
                     "🚨 Disaster Hazard Zones": hazardLayer,
+                    "🌍 Live GDACS UN Alerts": gdacsLayer,
                     "🌧️ Heavy Rain & Flood Forecast Rings": rainRingLayer,
                     "🏥 Verified Safe Shelters": shelterLayer
                 }},
@@ -564,12 +591,12 @@ with tab_map:
                     {{ maxWidth: 340 }}
                 );
 
-                // 2. Verified Safe Shelter Marker (Green Circle)
-                var shelterOffsetLat = z.lat + 0.035;
-                var shelterOffsetLon = z.lon + 0.035;
+                // 2. Verified Safe Shelter Marker (Real Coordinates)
+                var shelterLat = z.shelter_lat;
+                var shelterLon = z.shelter_lon;
                 
-                var shMarker = L.circleMarker([shelterOffsetLat, shelterOffsetLon], {{
-                    radius: 14,
+                var shMarker = L.circleMarker([shelterLat, shelterLon], {{
+                    radius: 11,
                     fillColor: '#16a34a',
                     color: '#ffffff',
                     weight: 2.5,
@@ -577,21 +604,52 @@ with tab_map:
                     fillOpacity: 0.95
                 }}).addTo(shelterLayer);
 
+                var mapsNavUrl = "https://www.google.com/maps/dir/?api=1&origin=" + z.lat + "," + z.lon + "&destination=" + shelterLat + "," + shelterLon;
                 shMarker.bindPopup(
+                    "<div style='min-width:240px; font-size:12.5px; line-height:1.45;'>" +
                     "<strong style='font-size:14px; color:#15803d;'>🏥 " + z.shelter_near + "</strong><br/>" +
-                    "• State: <strong>" + z.state + "</strong><br/>" +
+                    "• Type: <strong>" + z.shelter_type + "</strong><br/>" +
+                    "• Address: <strong>" + z.shelter_address + "</strong> (" + z.state + ")<br/>" +
                     "• Free Beds Available: <strong style='color:#15803d;'>" + z.shelter_free.toLocaleString() + "</strong> / " + z.shelter_cap.toLocaleString() + "<br/>" +
                     "• Facilities: <strong>Free Meals, Doctors, Power Backup</strong><br/>" +
-                    "• Emergency Helpline: <strong>" + z.helpline + " / 112</strong>"
+                    "• Emergency Helpline: <strong>" + z.helpline + " / 112</strong><br/>" +
+                    "<a href='" + mapsNavUrl + "' target='_blank' style='display:inline-block; margin-top:6px; color:#0284c7; font-weight:bold;'>📍 Open Evacuation Route in Google Maps &rarr;</a>" +
+                    "</div>"
                 );
 
-                // Line connecting hazard zone to nearest shelter
-                L.polyline([[z.lat, z.lon], [shelterOffsetLat, shelterOffsetLon]], {{
+                // Line connecting hazard zone to nearest real shelter
+                L.polyline([[z.lat, z.lon], [shelterLat, shelterLon]], {{
                     color: '#0284c7',
-                    weight: 2.5,
-                    opacity: 0.7,
+                    weight: 2,
+                    opacity: 0.65,
                     dashArray: '4, 6'
                 }}).addTo(shelterLayer);
+            }}
+
+            // 3. Live GDACS UN Global Disaster Events Layer
+            var gdacsEvents = {json.dumps(gdacs_events)};
+            for (var g = 0; g < gdacsEvents.length; g++) {{
+                var ev = gdacsEvents[g];
+                if (!ev.lat || !ev.lon) continue;
+                var evColor = ev.alert_level === 'Red' ? '#7c3aed' : (ev.alert_level === 'Orange' ? '#db2777' : '#0d9488');
+                var gdMarker = L.marker([ev.lat, ev.lon], {{
+                    icon: L.divIcon({{
+                        className: 'gdacs-diamond',
+                        html: "<div style='width:18px;height:18px;background:" + evColor + ";border:2px solid #fff;transform:rotate(45deg);box-shadow:0 0 10px " + evColor + ";'></div>",
+                        iconSize: [18, 18],
+                        iconAnchor: [9, 9]
+                    }})
+                }}).addTo(gdacsLayer);
+
+                gdMarker.bindPopup(
+                    "<div style='min-width:250px; font-size:12.5px; line-height:1.45;'>" +
+                    "<strong style='font-size:13.5px; color:" + evColor + ";'>🌍 " + ev.source + ": " + ev.title + "</strong><br/>" +
+                    "• Event Type: <strong>" + ev.event_type + "</strong> | Alert: <strong>" + ev.alert_level + "</strong><br/>" +
+                    "• Population Affected: <strong>" + ev.population_affected + "</strong><br/>" +
+                    "• Details: " + ev.description + "<br/>" +
+                    "<a href='" + ev.link + "' target='_blank' style='display:inline-block; margin-top:6px; color:#0284c7; font-weight:bold;'>🔗 View Official GDACS Bulletin &rarr;</a>" +
+                    "</div>"
+                );
             }}
         </script>
     </body>
@@ -735,9 +793,31 @@ with tab_news:
 
     n_col1, n_col2 = st.columns([2, 1])
     with n_col1:
-        st.markdown("#### 🚨 Verified National & Live Weather Bulletins")
-        live_weather_bulletins = build_live_weather_bulletins(filtered_zones, limit=5)
-        combined_news = live_weather_bulletins + LIVE_DISASTER_NEWS
+        st.markdown("#### 🚨 Live GDACS UN Alerts, Weather & National Bulletins")
+        gdacs_news = [
+            {
+                "agency": f"{ev['source']} ({ev['event_type']})",
+                "time": ev.get("pub_date", "Live")[:16],
+                "headline": ev["title"],
+                "impact": f"{ev['description']} (Affected: {ev.get('population_affected', 'Unknown')})",
+                "category": f"GDACS {ev['alert_level']}",
+                "severity": ev["severity"],
+            }
+            for ev in gdacs_events[:4]
+        ]
+        rw_news = [
+            {
+                "agency": rw["source"],
+                "time": rw["date"],
+                "headline": rw["name"],
+                "impact": f"UN OCHA Status: {rw['status']} • Type: {rw['type']}",
+                "category": "UN ReliefWeb",
+                "severity": "HIGH" if rw["status"] == "Alert" else "ADVISORY",
+            }
+            for rw in reliefweb_events[:4]
+        ]
+        live_weather_bulletins = build_live_weather_bulletins(filtered_zones, limit=4)
+        combined_news = gdacs_news + live_weather_bulletins + rw_news + LIVE_DISASTER_NEWS
         for news in combined_news:
             border_c = "#dc2626" if news["severity"] == "CRITICAL" else ("#ea580c" if news["severity"] == "HIGH" else "#0284c7")
             st.markdown(f"""
@@ -784,16 +864,18 @@ with tab_shelters:
     st.write("District-wise database of verified high-ground cyclone sanctuaries, indoor stadiums, and hospital disaster complexes.")
 
     for z in filtered_zones:
+        s_lat = z.get("shelter_lat", z["lat"])
+        s_lon = z.get("shelter_lon", z["lon"])
+        gmaps_url = f"https://www.google.com/maps/dir/?api=1&origin={z['lat']},{z['lon']}&destination={s_lat},{s_lon}"
         st.markdown(f"""
         <div style="background:#ffffff; border:1px solid #e2e8f0; border-radius:10px; padding:16px 20px; margin-bottom:12px; box-shadow:0 1px 3px rgba(0,0,0,0.04);">
             <div style="display:flex; justify-content:space-between; align-items:center;">
-                <strong style="font-size:1.1rem; color:#0f172a;">{z['shelter_near']}</strong>
+                <strong style="font-size:1.1rem; color:#0f172a;">{z['shelter_near']} <span style="font-size:0.82rem; font-weight:500; color:#64748b;">({z.get('shelter_type', 'Shelter')})</span></strong>
                 <span class="pill pill-green">{z['shelter_free']:,} free beds available</span>
             </div>
             <div style="font-size:0.88rem; color:#475569; margin:6px 0;">
-                📍 <strong>{z.get('district', '')}, {z['state']}</strong> ({z.get('basin', '')}) &nbsp;|&nbsp;
-                Area: <em>{z['name']}</em> &nbsp;|&nbsp;
-                Disaster: <strong>{z.get('disaster_type', 'General Hazard')}</strong> &nbsp;|&nbsp;
+                📍 <strong>{z.get('shelter_address', z['shelter_near'])}</strong> — {z.get('district', '')}, {z['state']} ({z.get('basin', '')}) &nbsp;|&nbsp;
+                Coords: <code>{s_lat:.4f}, {s_lon:.4f}</code> &nbsp;|&nbsp;
                 Live Rain (24h): <strong>{z.get('forecast_24h_mm', 0.0)} mm</strong>
             </div>
             <div style="font-size:0.84rem; color:#334155; margin-bottom:4px;">
@@ -807,7 +889,9 @@ with tab_shelters:
                 ✓ <strong>Cooked Food:</strong> Available Free
             </div>
             <div style="font-size:0.88rem; color:#0284c7; font-weight:700; margin-top:6px;">
-                📞 State / District Helpline: <a href="tel:{z['helpline']}" style="color:#0284c7; text-decoration:none;">{z['helpline']} / 112</a>
+                📞 Helpline: <a href="tel:{z['helpline']}" style="color:#0284c7; text-decoration:none;">{z['helpline']} / 112</a>
+                &nbsp;&nbsp;|&nbsp;&nbsp;
+                <a href="{gmaps_url}" target="_blank" style="color:#0284c7; text-decoration:none;">🗺️ Open Directions in Google Maps &rarr;</a>
             </div>
         </div>
         """, unsafe_allow_html=True)
@@ -873,42 +957,51 @@ with tab_sos:
             """, unsafe_allow_html=True)
 
 # =============================================================================
-# WORKSPACE 6: AERIAL AIRDROP & EMERGENCY PACKS
+# WORKSPACE 6: DYNAMIC RELIEF & AIRDROP RESOURCE PLANNER
 # =============================================================================
 with tab_airdrop:
-    st.markdown("### 🚁 Emergency Humanitarian Airlift & Boat Supply Packs")
-    st.write("When roads are severed by floods or landslides, Indian Air Force MI-17/Chinook helicopters and Navy/Coast Guard high-water rescue crafts deliver pre-configured survival kits.")
+    st.markdown("### 🚁 Live Relief Logistics & Aerial Airdrop Resource Planner")
+    st.write("Dynamically calculates daily potable water, ready-to-eat meals, trauma kits, rescue boats, and helicopter sorties required across active disaster zones based on population at risk, shelter gaps, and live rainfall.")
 
-    sp1, sp2, sp3 = st.columns(3)
-    with sp1:
-        st.markdown("""
-        <div class="kpi-box">
-            <h4 style="margin:0 0 8px 0; color:#0f172a;">💧 Clean Drinking Water Pack</h4>
-            <p style="font-size:0.85rem; color:#64748b;">Includes 500 water purification tablets (each purifies 20L), collapsible Jerry cans, and oral rehydration salts (ORS).</p>
-            <div style="font-size:1.4rem; font-weight:800; color:#0284c7;">5,000 Liters</div>
-            <span class="pill pill-green">Sufficient for 250 families for 4 days</span>
-        </div>
-        """, unsafe_allow_html=True)
+    zone_needs = compute_zone_resource_needs(filtered_zones)
+    if not zone_needs:
+        st.info("No active zones match the current filters.")
+    else:
+        tot_water = sum(n["water_liters"] for n in zone_needs)
+        tot_meals = sum(n["food_meals"] for n in zone_needs)
+        tot_kits = sum(n["trauma_kits"] for n in zone_needs)
+        tot_boats = sum(n["rescue_boats"] for n in zone_needs)
+        tot_helis = sum(n["helicopters"] for n in zone_needs)
+        tot_gap = sum(n["shelter_gap"] for n in zone_needs)
 
-    with sp2:
-        st.markdown("""
-        <div class="kpi-box">
-            <h4 style="margin:0 0 8px 0; color:#0f172a;">🍲 High-Energy Ready Food Pack</h4>
-            <p style="font-size:0.85rem; color:#64748b;">Ready-to-eat khichdi/poha packs (no cooking needed), fortified glucose biscuits, baby milk powder, and dates.</p>
-            <div style="font-size:1.4rem; font-weight:800; color:#16a34a;">12,500 Meals</div>
-            <span class="pill pill-green">Zero fire or boiling water required</span>
-        </div>
-        """, unsafe_allow_html=True)
+        ar1, ar2, ar3, ar4 = st.columns(4)
+        ar1.metric("Daily Water Needed (3L/person)", f"{tot_water:,} L")
+        ar2.metric("Daily Ready Meals Needed", f"{tot_meals:,}")
+        ar3.metric("Trauma & Snakebite Kits", f"{tot_kits:,}")
+        ar4.metric("Rescue Boats / Helicopters", f"{tot_boats} Boats • {tot_helis} Helis")
 
-    with sp3:
-        st.markdown("""
-        <div class="kpi-box">
-            <h4 style="margin:0 0 8px 0; color:#0f172a;">🩹 Emergency Trauma & Snakebite Kit</h4>
-            <p style="font-size:0.85rem; color:#64748b;">Anti-venom vials for flood zones, sterile bandages, antiseptic, pain relievers, waterborne cholera antibiotics.</p>
-            <div style="font-size:1.4rem; font-weight:800; color:#dc2626;">350 Kits</div>
-            <span class="pill pill-green">Standardized for Disaster Triage</span>
-        </div>
-        """, unsafe_allow_html=True)
+        st.caption(f"Total Shelter Capacity Deficit across selected zones: **{tot_gap:,} citizens** requiring temporary tented / airlift relief.")
+        st.markdown("---")
+
+        st.markdown("#### 🎯 Top Priority Dispatch Zones (Ranked by Live Urgency Score)")
+        for n in zone_needs[:8]:
+            urg_color = "#dc2626" if n["urgency_score"] >= 80 else ("#ea580c" if n["urgency_score"] >= 50 else "#0284c7")
+            st.markdown(f"""
+            <div style="background:#ffffff; border:1px solid #e2e8f0; border-left:5px solid {urg_color}; border-radius:8px; padding:12px 16px; margin-bottom:10px;">
+                <div style="display:flex; justify-content:space-between; align-items:center;">
+                    <strong style="color:#0f172a; font-size:0.98rem;">{n['name']} ({n['district']}, {n['state']})</strong>
+                    <span style="font-size:0.8rem; font-weight:700; color:{urg_color};">Urgency: {n['urgency_score']}/100 • {n['status']}</span>
+                </div>
+                <div style="font-size:0.84rem; color:#334155; margin-top:6px;">
+                    👥 At Risk: <strong>{n['pop_at_risk']:,}</strong> (Shelter Gap: <strong>{n['shelter_gap']:,}</strong>) &nbsp;|&nbsp;
+                    💧 Water: <strong>{n['water_liters']:,} L/day</strong> &nbsp;|&nbsp;
+                    🍲 Meals: <strong>{n['food_meals']:,}/day</strong> &nbsp;|&nbsp;
+                    🩹 Trauma Kits: <strong>{n['trauma_kits']:,}</strong> &nbsp;|&nbsp;
+                    🚤 Boats: <strong>{n['rescue_boats']}</strong> &nbsp;|&nbsp;
+                    🚁 Helis: <strong>{n['helicopters']}</strong>
+                </div>
+            </div>
+            """, unsafe_allow_html=True)
 
 # Footer
 st.markdown("---")
