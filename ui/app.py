@@ -150,6 +150,13 @@ st.markdown("""
 def load_live_weather():
     return fetch_live_weather_batch(ALL_INDIA_DISASTER_ZONES)
 
+# Load live weather AT MODULE LEVEL so weather_by_id is always available
+# for the enrichment step below (must NOT be inside the sidebar block)
+weather_by_id, weather_meta = load_live_weather()
+
+# Enrich ALL zones with live weather immediately — before any sidebar / filter code
+enriched_zones = enrich_zones_with_weather(ALL_INDIA_DISASTER_ZONES, weather_by_id)
+
 
 if "selected_state_filter" not in st.session_state:
     st.session_state.selected_state_filter = "All India (Nationwide Overview)"
@@ -157,8 +164,8 @@ if "selected_state_filter" not in st.session_state:
 if "selected_hazard_filter" not in st.session_state:
     st.session_state.selected_hazard_filter = "All Hazards"
 
-if "only_heavy_rain" not in st.session_state:
-    st.session_state.only_heavy_rain = False
+if "rain_filter" not in st.session_state:
+    st.session_state.rain_filter = "All Rainfall Levels"
 
 if "citizen_sos_reports" not in st.session_state:
     st.session_state.citizen_sos_reports = [
@@ -195,17 +202,23 @@ with st.sidebar:
         st.session_state.selected_hazard_filter = picked_hazard
         st.rerun()
 
-    only_rain = st.checkbox(
-        "🌧️ Heavy Rain Risk Only (≥64.5mm/24h)",
-        value=st.session_state.only_heavy_rain,
+    rain_choices = [
+        "All Rainfall Levels",
+        "Active Rain (≥ 1 mm / 24h)",
+        "Moderate+ Rain (≥ 15.6 mm / 24h)",
+        "Heavy+ Rain (≥ 64.5 mm / 24h)",
+    ]
+    picked_rain = st.selectbox(
+        "Filter by 24h Rain Forecast:",
+        rain_choices,
+        index=rain_choices.index(st.session_state.rain_filter),
     )
-    if only_rain != st.session_state.only_heavy_rain:
-        st.session_state.only_heavy_rain = only_rain
+    if picked_rain != st.session_state.rain_filter:
+        st.session_state.rain_filter = picked_rain
         st.rerun()
 
     st.markdown("---")
     st.markdown("### 🌦️ Live Weather Telemetry")
-    weather_by_id, weather_meta = load_live_weather()
     if weather_meta.get("source") == "live_open_meteo":
         st.success(f"🟢 **Open-Meteo Live**\n\nUpdated: {weather_meta['fetched_at']}")
     else:
@@ -227,8 +240,7 @@ with st.sidebar:
     """)
     st.caption("All lines are toll-free and functional across all telecom networks in India.")
 
-# Enrich zones with live weather & apply filters
-enriched_zones = enrich_zones_with_weather(ALL_INDIA_DISASTER_ZONES, weather_by_id)
+# Apply filters to the already-enriched zones
 filtered_zones = enriched_zones
 if st.session_state.selected_state_filter != "All India (Nationwide Overview)":
     filtered_zones = [z for z in filtered_zones if z["state"] == st.session_state.selected_state_filter]
@@ -236,7 +248,11 @@ if st.session_state.selected_state_filter != "All India (Nationwide Overview)":
 if st.session_state.selected_hazard_filter != "All Hazards":
     filtered_zones = [z for z in filtered_zones if z.get("disaster_type") == st.session_state.selected_hazard_filter]
 
-if st.session_state.only_heavy_rain:
+if st.session_state.rain_filter == "Active Rain (≥ 1 mm / 24h)":
+    filtered_zones = [z for z in filtered_zones if z.get("forecast_24h_mm", 0.0) >= 1.0 or z.get("live_rain_now_mm", 0.0) > 0.0]
+elif st.session_state.rain_filter == "Moderate+ Rain (≥ 15.6 mm / 24h)":
+    filtered_zones = [z for z in filtered_zones if z.get("forecast_24h_mm", 0.0) >= 15.6 or z.get("peak_hourly_mm", 0.0) >= 5.0]
+elif st.session_state.rain_filter == "Heavy+ Rain (≥ 64.5 mm / 24h)":
     filtered_zones = [
         z for z in filtered_zones
         if z.get("forecast_24h_mm", 0.0) >= RAIN_THRESHOLD_HEAVY_24H or z.get("peak_hourly_mm", 0.0) >= 15.0
@@ -325,6 +341,21 @@ with m4:
         <span class="pill pill-blue">24x7 Toll-Free Immediate Help</span>
     </div>
     """, unsafe_allow_html=True)
+
+if not filtered_zones:
+    c_empty, c_btn = st.columns([4, 1])
+    with c_empty:
+        st.info(
+            f"ℹ️ **0 zones match your current filters** (`{st.session_state.selected_state_filter}` • "
+            f"`{st.session_state.selected_hazard_filter}` • `{st.session_state.rain_filter}`). "
+            "In live weather mode, no monitored zone currently meets that rainfall threshold."
+        )
+    with c_btn:
+        if st.button("🔄 Reset Filters", use_container_width=True):
+            st.session_state.selected_state_filter = "All India (Nationwide Overview)"
+            st.session_state.selected_hazard_filter = "All Hazards"
+            st.session_state.rain_filter = "All Rainfall Levels"
+            st.rerun()
 
 if heavy_rain_zones:
     top_rain_zone = max(heavy_rain_zones, key=lambda x: x.get("forecast_24h_mm", 0.0))
