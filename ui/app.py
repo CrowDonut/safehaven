@@ -24,9 +24,19 @@ import random
 import math
 from datetime import datetime
 
-# Import Pan-India dataset and protocols
-# Files are co-located in ui/ for reliable Streamlit Cloud imports
+# Import Pan-India dataset, protocols, and live weather forecasting engine
+# Ensure project root is on sys.path so core.live_weather imports reliably
+_ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if _ROOT_DIR not in sys.path:
+    sys.path.insert(0, _ROOT_DIR)
+
 from pan_india_data import ALL_INDIA_DISASTER_ZONES, DISASTER_ASSISTANT_PROTOCOLS, LIVE_DISASTER_NEWS
+from core.live_weather import (
+    RAIN_THRESHOLD_HEAVY_24H,
+    build_live_weather_bulletins,
+    enrich_zones_with_weather,
+    fetch_live_weather_batch,
+)
 
 # -----------------------------------------------------------------------------
 # 1. PAGE SETUP & CLEAN CIVIC STYLING
@@ -134,13 +144,21 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 # -----------------------------------------------------------------------------
-# 2. SESSION STATE
+# 2. LIVE WEATHER CACHE & SESSION STATE
 # -----------------------------------------------------------------------------
+@st.cache_data(ttl=600, show_spinner="Fetching live rainfall & weather telemetry...")
+def load_live_weather():
+    return fetch_live_weather_batch(ALL_INDIA_DISASTER_ZONES)
+
+
 if "selected_state_filter" not in st.session_state:
     st.session_state.selected_state_filter = "All India (Nationwide Overview)"
 
 if "selected_hazard_filter" not in st.session_state:
     st.session_state.selected_hazard_filter = "All Hazards"
+
+if "only_heavy_rain" not in st.session_state:
+    st.session_state.only_heavy_rain = False
 
 if "citizen_sos_reports" not in st.session_state:
     st.session_state.citizen_sos_reports = [
@@ -177,6 +195,26 @@ with st.sidebar:
         st.session_state.selected_hazard_filter = picked_hazard
         st.rerun()
 
+    only_rain = st.checkbox(
+        "🌧️ Heavy Rain Risk Only (≥64.5mm/24h)",
+        value=st.session_state.only_heavy_rain,
+    )
+    if only_rain != st.session_state.only_heavy_rain:
+        st.session_state.only_heavy_rain = only_rain
+        st.rerun()
+
+    st.markdown("---")
+    st.markdown("### 🌦️ Live Weather Telemetry")
+    weather_by_id, weather_meta = load_live_weather()
+    if weather_meta.get("source") == "live_open_meteo":
+        st.success(f"🟢 **Open-Meteo Live**\n\nUpdated: {weather_meta['fetched_at']}")
+    else:
+        st.warning(f"🟡 **Offline Fallback Mode**\n\nUpdated: {weather_meta['fetched_at']}")
+
+    if st.button("🔄 Refresh Live Forecast", use_container_width=True):
+        load_live_weather.clear()
+        st.rerun()
+
     st.markdown("---")
     st.markdown("### 🚨 24x7 Official Emergency Lines")
     st.markdown("""
@@ -189,13 +227,20 @@ with st.sidebar:
     """)
     st.caption("All lines are toll-free and functional across all telecom networks in India.")
 
-# Apply Filters
-filtered_zones = ALL_INDIA_DISASTER_ZONES
+# Enrich zones with live weather & apply filters
+enriched_zones = enrich_zones_with_weather(ALL_INDIA_DISASTER_ZONES, weather_by_id)
+filtered_zones = enriched_zones
 if st.session_state.selected_state_filter != "All India (Nationwide Overview)":
     filtered_zones = [z for z in filtered_zones if z["state"] == st.session_state.selected_state_filter]
 
 if st.session_state.selected_hazard_filter != "All Hazards":
     filtered_zones = [z for z in filtered_zones if z.get("disaster_type") == st.session_state.selected_hazard_filter]
+
+if st.session_state.only_heavy_rain:
+    filtered_zones = [
+        z for z in filtered_zones
+        if z.get("forecast_24h_mm", 0.0) >= RAIN_THRESHOLD_HEAVY_24H or z.get("peak_hourly_mm", 0.0) >= 15.0
+    ]
 
 if st.session_state.selected_state_filter == "All India (Nationwide Overview)":
     map_center = [22.5937, 78.9629]
@@ -238,7 +283,11 @@ with c_sdg:
 tot_risk_pop = sum(z["pop_at_risk"] for z in filtered_zones)
 tot_shelter_cap = sum(z["shelter_cap"] for z in filtered_zones)
 tot_free_beds = sum(z["shelter_free"] for z in filtered_zones)
-tot_red_alerts = sum(1 for z in filtered_zones if z["status"] == "Red Alert")
+tot_red_alerts = sum(1 for z in filtered_zones if z.get("effective_status", z["status"]) == "Red Alert")
+heavy_rain_zones = [
+    z for z in filtered_zones
+    if z.get("rain_alert_level") in ("Heavy Rain", "Very Heavy Rain", "Extremely Heavy Rain")
+]
 
 m1, m2, m3, m4 = st.columns(4)
 with m1:
@@ -277,13 +326,22 @@ with m4:
     </div>
     """, unsafe_allow_html=True)
 
+if heavy_rain_zones:
+    top_rain_zone = max(heavy_rain_zones, key=lambda x: x.get("forecast_24h_mm", 0.0))
+    st.warning(
+        f"⛈️ **Live Heavy Rain & Flood Early Warning:** {len(heavy_rain_zones)} zone(s) forecasted for Heavy to Extremely Heavy Rain in the next 24h. "
+        f"Highest: **{top_rain_zone['name']} ({top_rain_zone['state']})** — **{top_rain_zone['forecast_24h_mm']} mm / 24h** "
+        f"(Peak {top_rain_zone['peak_hourly_mm']} mm/h)."
+    )
+
 st.write("")
 
 # -----------------------------------------------------------------------------
 # 5. CORE WORKSPACES (TABS)
 # -----------------------------------------------------------------------------
-tab_map, tab_assistant, tab_news, tab_shelters, tab_sos, tab_airdrop = st.tabs([
+tab_map, tab_rain, tab_assistant, tab_news, tab_shelters, tab_sos, tab_airdrop = st.tabs([
     "🗺️ Pan-India Live Interactive Map",
+    "🌧️ Live Heavy Rain & Flood Forecast",
     "🎯 Disaster-Specific Action Assistant",
     "📰 Live Disaster News & Official Bulletins",
     "🏥 Find Verified Shelters Across India",
@@ -298,7 +356,37 @@ with tab_map:
     st.markdown("### 🗺️ Pan-India Disaster Early Warning & Shelter Map")
     st.caption("Displays 50+ real-time floodplains, coastal storm surge zones, landslide corridors, and verified government emergency shelters across the country.")
 
-    # High-density Interactive Leaflet Map with OpenStreetMap
+    # High-density Interactive Leaflet Map with OpenStreetMap + Live Rain Radar + Forecast Rings
+    map_zones = [
+        {
+            "id": z["id"],
+            "name": z["name"],
+            "state": z["state"],
+            "disaster_type": z.get("disaster_type", "Natural Hazard"),
+            "hazard": z["hazard"],
+            "lat": z["lat"],
+            "lon": z["lon"],
+            "pop_at_risk": z["pop_at_risk"],
+            "shelter_near": z["shelter_near"],
+            "shelter_cap": z["shelter_cap"],
+            "shelter_free": z["shelter_free"],
+            "status": z.get("effective_status", z["status"]),
+            "base_status": z["status"],
+            "escalated": z.get("escalated", False),
+            "helpline": z["helpline"],
+            "live_rain_now_mm": z.get("live_rain_now_mm", 0.0),
+            "forecast_24h_mm": z.get("forecast_24h_mm", 0.0),
+            "forecast_72h_mm": z.get("forecast_72h_mm", 0.0),
+            "peak_hourly_mm": z.get("peak_hourly_mm", 0.0),
+            "wind_kmh": z.get("wind_kmh", 0.0),
+            "temp_c": z.get("temp_c", 28.0),
+            "rain_alert_level": z.get("rain_alert_level", "Normal / Light"),
+            "rain_alert_color": z.get("rain_alert_color", "#16a34a"),
+            "triggered_hazards": z.get("triggered_hazards", []),
+        }
+        for z in filtered_zones
+    ]
+
     map_html = f"""
     <!DOCTYPE html>
     <html>
@@ -318,10 +406,12 @@ with tab_map:
     <body>
         <div id="national_map"></div>
         <div class="map-legend">
-            <strong>Pan-India Map Legend:</strong><br/>
-            🔴 <strong>Red Marker:</strong> Disaster Hazard Zone (Cyclone / Flood / Landslide)<br/>
-            🟢 <strong>Green Marker:</strong> Verified Safe Shelter with Free Beds & Food<br/>
-            📍 Click any marker to view capacity, helpline numbers & status.
+            <strong>Pan-India Live Map Legend:</strong><br/>
+            🔴 <strong>Red / Orange Marker:</strong> Disaster Hazard Zone (Live-Escalated)<br/>
+            🔵 <strong>Blue / Purple Ring:</strong> Heavy Rain &amp; Flood Forecast Footprint (24h)<br/>
+            🌧️ <strong>Live Rain Radar:</strong> Toggle satellite radar in top-right layers<br/>
+            🟢 <strong>Green Marker:</strong> Verified Safe Shelter with Free Beds &amp; Food<br/>
+            📍 Click any marker for live rainfall, forecast, capacity &amp; helplines.
         </div>
         <script>
             var center = {json.dumps(map_center)};
@@ -329,32 +419,92 @@ with tab_map:
             var map = L.map('national_map').setView(center, zoom);
 
             // 100% Free OpenStreetMap Global Tiles (Double braces for Python f-string escaping)
-            L.tileLayer('https://tile.openstreetmap.org/{{z}}/{{x}}/{{y}}.png', {{
+            var osmLayer = L.tileLayer('https://tile.openstreetmap.org/{{z}}/{{x}}/{{y}}.png', {{
                 maxZoom: 18,
                 attribution: '&copy; OpenStreetMap contributors'
             }}).addTo(map);
 
-            var zones = {json.dumps(filtered_zones)};
+            var hazardLayer = L.layerGroup().addTo(map);
+            var rainRingLayer = L.layerGroup().addTo(map);
+            var shelterLayer = L.layerGroup().addTo(map);
+
+            var layerControl = L.control.layers(
+                {{ "OpenStreetMap": osmLayer }},
+                {{
+                    "🚨 Disaster Hazard Zones": hazardLayer,
+                    "🌧️ Heavy Rain & Flood Forecast Rings": rainRingLayer,
+                    "🏥 Verified Safe Shelters": shelterLayer
+                }},
+                {{ collapsed: false }}
+            ).addTo(map);
+
+            // Live RainViewer Precipitation Radar Overlay
+            fetch('https://api.rainviewer.com/public/weather-maps.json')
+                .then(function(r) {{ return r.json(); }})
+                .then(function(data) {{
+                    if (data && data.radar && data.radar.past && data.radar.past.length > 0) {{
+                        var latest = data.radar.past[data.radar.past.length - 1];
+                        var radarLayer = L.tileLayer(data.host + latest.path + '/256/{{z}}/{{x}}/{{y}}/2/1_1.png', {{
+                            opacity: 0.52,
+                            zIndex: 450,
+                            attribution: 'RainViewer Live Weather Radar'
+                        }});
+                        radarLayer.addTo(map);
+                        layerControl.addOverlay(radarLayer, '🛰️ Live Rain Radar (RainViewer)');
+                    }}
+                }})
+                .catch(function() {{}});
+
+            var zones = {json.dumps(map_zones)};
             
             for (var i = 0; i < zones.length; i++) {{
                 var z = zones[i];
 
-                // 1. Hazard Zone Marker (Red Circle)
+                // 0. Heavy Rain & Flood Forecast Footprint Ring (when rain >= 15.6mm/24h or >= 5mm/h)
+                if (z.forecast_24h_mm >= 15.6 || z.peak_hourly_mm >= 5.0) {{
+                    var ringRadiusMeters = Math.min(85000, 18000 + z.forecast_24h_mm * 320);
+                    var ringColor = z.forecast_24h_mm >= 204.5 ? '#9333ea' : (z.forecast_24h_mm >= 64.5 ? '#2563eb' : '#0284c7');
+                    var rainRing = L.circle([z.lat, z.lon], {{
+                        radius: ringRadiusMeters,
+                        color: ringColor,
+                        weight: 2,
+                        dashArray: '5, 5',
+                        fillColor: ringColor,
+                        fillOpacity: z.forecast_24h_mm >= 64.5 ? 0.22 : 0.12
+                    }}).addTo(rainRingLayer);
+
+                    rainRing.bindTooltip(
+                        "🌧️ " + z.name + ": " + z.forecast_24h_mm + " mm / 24h (" + z.rain_alert_level + ")"
+                    );
+                }}
+
+                // 1. Hazard Zone Marker
                 var hazMarker = L.circleMarker([z.lat, z.lon], {{
                     radius: Math.max(12, Math.min(22, z.pop_at_risk / 4000)),
                     fillColor: z.status === 'Red Alert' ? '#dc2626' : (z.status === 'Orange Alert' ? '#ea580c' : '#ca8a04'),
                     color: '#ffffff',
                     weight: 2,
                     opacity: 1,
-                    fillOpacity: 0.82
-                }}).addTo(map);
+                    fillOpacity: 0.85
+                }}).addTo(hazardLayer);
+
+                var triggersHtml = (z.triggered_hazards && z.triggered_hazards.length > 0)
+                    ? "<br/>• <strong style='color:#9333ea;'>Live Triggers:</strong> " + z.triggered_hazards.join(", ")
+                    : "";
+                var escalatedBadge = z.escalated ? " <span style='color:#dc2626; font-weight:bold;'>(↑ Live Escalated)</span>" : "";
 
                 hazMarker.bindPopup(
                     "<strong style='font-size:14px; color:#b91c1c;'>🚨 " + z.name + " (" + z.state + ")</strong><br/>" +
                     "• Disaster Type: <strong>" + (z.disaster_type || 'Natural Hazard') + "</strong><br/>" +
                     "• Hazard: <strong>" + z.hazard + "</strong><br/>" +
                     "• Population at Risk: <strong>" + z.pop_at_risk.toLocaleString() + " citizens</strong><br/>" +
-                    "• Alert Level: <span style='background:#fee2e2; color:#991b1b; padding:2px 6px; border-radius:4px; font-weight:bold;'>" + z.status + "</span><br/>" +
+                    "• Alert Level: <span style='background:#fee2e2; color:#991b1b; padding:2px 6px; border-radius:4px; font-weight:bold;'>" + z.status + "</span>" + escalatedBadge + "<br/>" +
+                    "<hr style='margin:6px 0; border:none; border-top:1px solid #e2e8f0;'/>" +
+                    "<strong style='color:#0284c7;'>🌧️ Live Weather &amp; Rain Forecast:</strong><br/>" +
+                    "• Current Rain: <strong>" + z.live_rain_now_mm + " mm/h</strong> | Wind: <strong>" + z.wind_kmh + " km/h</strong> | Temp: <strong>" + z.temp_c + "°C</strong><br/>" +
+                    "• 24h Forecast: <strong>" + z.forecast_24h_mm + " mm</strong> (Peak: <strong>" + z.peak_hourly_mm + " mm/h</strong>)<br/>" +
+                    "• 72h Forecast: <strong>" + z.forecast_72h_mm + " mm</strong> | Level: <strong style='color:" + z.rain_alert_color + ";'>" + z.rain_alert_level + "</strong>" +
+                    triggersHtml + "<br/>" +
                     "• State Helpline: <strong>" + z.helpline + " / 112</strong>"
                 );
 
@@ -369,7 +519,7 @@ with tab_map:
                     weight: 2.5,
                     opacity: 1,
                     fillOpacity: 0.95
-                }}).addTo(map);
+                }}).addTo(shelterLayer);
 
                 shMarker.bindPopup(
                     "<strong style='font-size:14px; color:#15803d;'>🏥 " + z.shelter_near + "</strong><br/>" +
@@ -385,14 +535,88 @@ with tab_map:
                     weight: 2.5,
                     opacity: 0.7,
                     dashArray: '4, 6'
-                }}).addTo(map);
+                }}).addTo(shelterLayer);
             }}
         </script>
     </body>
     </html>
     """
     components.html(map_html, height=650)
-    st.info("💡 **Tip:** Click on any marker on the map to view live threat levels, nearest emergency shelter capacity, and direct state helplines.")
+    st.info("💡 **Tip:** Click on any marker on the map to view live threat levels, 24h/72h rainfall forecasts, nearest emergency shelter capacity, and direct state helplines.")
+
+# =============================================================================
+# WORKSPACE 1B: LIVE HEAVY RAIN & FLOOD FORECAST
+# =============================================================================
+with tab_rain:
+    st.markdown("### 🌧️ Live Heavy Rain Forecasting & Compound Disaster Alerts")
+    st.write("Real-time 72-hour precipitation telemetry (Open-Meteo) evaluated against **IMD Heavy Rain thresholds** (≥64.5 mm/24h Heavy, ≥115.6 mm/24h Very Heavy, ≥204.5 mm/24h Extremely Heavy) to trigger flood, landslide, and cyclone alerts.")
+
+    rain_sorted = sorted(
+        filtered_zones,
+        key=lambda z: (z.get("forecast_24h_mm", 0.0), z.get("peak_hourly_mm", 0.0)),
+        reverse=True,
+    )
+    escalated_count = sum(1 for z in filtered_zones if z.get("escalated"))
+    max_24h_mm = max((z.get("forecast_24h_mm", 0.0) for z in filtered_zones), default=0.0)
+
+    rc1, rc2, rc3 = st.columns(3)
+    rc1.metric("Zones with Heavy+ Rain (≥64.5mm/24h)", len(heavy_rain_zones))
+    rc2.metric("Peak 24h Forecasted Rainfall", f"{max_24h_mm:.1f} mm")
+    rc3.metric("Live Weather-Escalated Alerts", escalated_count)
+
+    st.markdown("---")
+    if not rain_sorted:
+        st.info("No zones match the current territory/hazard filter.")
+    else:
+        r_col1, r_col2 = st.columns([1.15, 1])
+        with r_col1:
+            st.markdown("#### 🚨 Priority Rainfall & Flood/Landslide Watchlist")
+            for z in rain_sorted[:10]:
+                triggers = ", ".join(z.get("triggered_hazards") or ["Monitoring normal threshold"])
+                esc_tag = " • ↑ LIVE ESCALATED" if z.get("escalated") else ""
+                st.markdown(f"""
+                <div style="background:#ffffff; border:1px solid #e2e8f0; border-left:5px solid {z.get('rain_alert_color', '#0284c7')}; border-radius:8px; padding:12px 16px; margin-bottom:10px;">
+                    <div style="display:flex; justify-content:space-between; align-items:center;">
+                        <strong style="color:#0f172a; font-size:0.98rem;">{z['name']} ({z['state']})</strong>
+                        <span style="font-size:0.78rem; font-weight:700; color:{z.get('rain_alert_color', '#0284c7')};">{z.get('rain_alert_level', 'Normal')}{esc_tag}</span>
+                    </div>
+                    <div style="font-size:0.85rem; color:#334155; margin:6px 0;">
+                        💧 <strong>24h Forecast:</strong> {z.get('forecast_24h_mm', 0.0)} mm &nbsp;|&nbsp;
+                        <strong>72h:</strong> {z.get('forecast_72h_mm', 0.0)} mm &nbsp;|&nbsp;
+                        <strong>Peak:</strong> {z.get('peak_hourly_mm', 0.0)} mm/h &nbsp;|&nbsp;
+                        <strong>Now:</strong> {z.get('live_rain_now_mm', 0.0)} mm/h
+                    </div>
+                    <div style="font-size:0.82rem; color:#475569;">
+                        🌬️ Wind: <strong>{z.get('wind_kmh', 0.0)} km/h</strong> &nbsp;|&nbsp;
+                        ⚠️ <strong>Triggers:</strong> {triggers}
+                    </div>
+                </div>
+                """, unsafe_allow_html=True)
+
+        with r_col2:
+            st.markdown("#### 📊 72-Hour Hourly Rainfall Forecast")
+            zone_labels = [f"{z['name']} ({z['state']}) — {z.get('forecast_24h_mm', 0.0)} mm/24h" for z in rain_sorted]
+            picked_idx = st.selectbox("Inspect Zone 72h Forecast:", range(len(rain_sorted)), format_func=lambda idx: zone_labels[idx])
+            sel_zone = rain_sorted[picked_idx]
+
+            times = sel_zone.get("hourly_times", [])
+            precips = sel_zone.get("hourly_precip", [])
+            probs = sel_zone.get("hourly_prob", [])
+
+            if times and precips:
+                short_times = [t[-5:] if len(t) >= 5 and "T" in t else t for t in times]
+                chart_rows = {
+                    f"{i:02d} ({short_times[i]})": precips[i]
+                    for i in range(min(len(short_times), len(precips)))
+                }
+                st.caption(f"Hourly Precipitation (mm/h) for **{sel_zone['name']}** — Max Rain Prob: **{sel_zone.get('rain_prob_max', 0)}%**")
+                st.bar_chart(chart_rows, height=280)
+            else:
+                st.info("Hourly forecast series unavailable for this zone.")
+
+            if sel_zone.get("triggered_hazards"):
+                st.error(f"**Active Compound Triggers:** {', '.join(sel_zone['triggered_hazards'])}")
+            st.info(f"🏥 **Nearest Shelter:** {sel_zone['shelter_near']} ({sel_zone['shelter_free']:,} free beds) • Helpline: **{sel_zone['helpline']} / 112**")
 
 # =============================================================================
 # WORKSPACE 2: DISASTER-SPECIFIC ACTION ASSISTANT (USER'S KEY SUGGESTION)
@@ -451,8 +675,10 @@ with tab_news:
 
     n_col1, n_col2 = st.columns([2, 1])
     with n_col1:
-        st.markdown("#### 🚨 Verified National Bulletins")
-        for news in LIVE_DISASTER_NEWS:
+        st.markdown("#### 🚨 Verified National & Live Weather Bulletins")
+        live_weather_bulletins = build_live_weather_bulletins(filtered_zones, limit=5)
+        combined_news = live_weather_bulletins + LIVE_DISASTER_NEWS
+        for news in combined_news:
             border_c = "#dc2626" if news["severity"] == "CRITICAL" else ("#ea580c" if news["severity"] == "HIGH" else "#0284c7")
             st.markdown(f"""
             <div class="news-card" style="border-left-color:{border_c};">
