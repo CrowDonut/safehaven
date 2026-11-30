@@ -17,6 +17,7 @@ Features:
 
 import streamlit as st
 import streamlit.components.v1 as components
+import importlib
 import sys
 import os
 import json
@@ -29,6 +30,11 @@ from datetime import datetime
 _ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if _ROOT_DIR not in sys.path:
     sys.path.insert(0, _ROOT_DIR)
+
+# Reload core submodules if already cached in sys.modules (prevents stale module ImportError on Streamlit Cloud hot-reload)
+for _mod_name in ("core.live_weather", "core.live_disasters", "core.relief_dispatch"):
+    if _mod_name in sys.modules:
+        importlib.reload(sys.modules[_mod_name])
 
 from pan_india_data import ALL_INDIA_DISASTER_ZONES, DISASTER_ASSISTANT_PROTOCOLS, LIVE_DISASTER_NEWS
 from core.live_weather import (
