@@ -361,12 +361,18 @@ with tab_map:
         {
             "id": z["id"],
             "name": z["name"],
+            "district": z.get("district", ""),
             "state": z["state"],
             "disaster_type": z.get("disaster_type", "Natural Hazard"),
+            "basin": z.get("basin", ""),
+            "elevation_m": z.get("elevation_m", 0),
             "hazard": z["hazard"],
             "lat": z["lat"],
             "lon": z["lon"],
             "pop_at_risk": z["pop_at_risk"],
+            "ndrf_teams": z.get("ndrf_teams", 1),
+            "evacuation_route": z.get("evacuation_route", "District Highway"),
+            "hospital_near": z.get("hospital_near", "District Hospital"),
             "shelter_near": z["shelter_near"],
             "shelter_cap": z["shelter_cap"],
             "shelter_free": z["shelter_free"],
@@ -378,8 +384,15 @@ with tab_map:
             "forecast_24h_mm": z.get("forecast_24h_mm", 0.0),
             "forecast_72h_mm": z.get("forecast_72h_mm", 0.0),
             "peak_hourly_mm": z.get("peak_hourly_mm", 0.0),
+            "rain_prob_max": z.get("rain_prob_max", 0),
             "wind_kmh": z.get("wind_kmh", 0.0),
+            "wind_gusts_kmh": z.get("wind_gusts_kmh", 0.0),
             "temp_c": z.get("temp_c", 28.0),
+            "feels_like_c": z.get("feels_like_c", 28.0),
+            "humidity_pct": z.get("humidity_pct", 70),
+            "pressure_hpa": z.get("pressure_hpa", 1010.0),
+            "cloud_cover_pct": z.get("cloud_cover_pct", 40),
+            "weather_summary": z.get("weather_summary", "Active Weather"),
             "rain_alert_level": z.get("rain_alert_level", "Normal / Light"),
             "rain_alert_color": z.get("rain_alert_color", "#16a34a"),
             "triggered_hazards": z.get("triggered_hazards", []),
@@ -416,10 +429,11 @@ with tab_map:
         <script>
             var center = {json.dumps(map_center)};
             var zoom = {map_zoom};
-            var map = L.map('national_map').setView(center, zoom);
+            var map = L.map('national_map', {{ minZoom: 4, maxZoom: 18 }}).setView(center, zoom);
 
             // 100% Free OpenStreetMap Global Tiles (Double braces for Python f-string escaping)
             var osmLayer = L.tileLayer('https://tile.openstreetmap.org/{{z}}/{{x}}/{{y}}.png', {{
+                maxNativeZoom: 19,
                 maxZoom: 18,
                 attribution: '&copy; OpenStreetMap contributors'
             }}).addTo(map);
@@ -439,13 +453,16 @@ with tab_map:
             ).addTo(map);
 
             // Live RainViewer Precipitation Radar Overlay
+            // maxNativeZoom: 7 prevents "Zoom level not supported" errors when zooming into cities/states
             fetch('https://api.rainviewer.com/public/weather-maps.json')
                 .then(function(r) {{ return r.json(); }})
                 .then(function(data) {{
                     if (data && data.radar && data.radar.past && data.radar.past.length > 0) {{
                         var latest = data.radar.past[data.radar.past.length - 1];
                         var radarLayer = L.tileLayer(data.host + latest.path + '/256/{{z}}/{{x}}/{{y}}/2/1_1.png', {{
-                            opacity: 0.52,
+                            maxNativeZoom: 7,
+                            maxZoom: 18,
+                            opacity: 0.50,
                             zIndex: 450,
                             attribution: 'RainViewer Live Weather Radar'
                         }});
@@ -494,18 +511,26 @@ with tab_map:
                 var escalatedBadge = z.escalated ? " <span style='color:#dc2626; font-weight:bold;'>(↑ Live Escalated)</span>" : "";
 
                 hazMarker.bindPopup(
+                    "<div style='min-width:270px; font-size:12.5px; line-height:1.45;'>" +
                     "<strong style='font-size:14px; color:#b91c1c;'>🚨 " + z.name + " (" + z.state + ")</strong><br/>" +
-                    "• Disaster Type: <strong>" + (z.disaster_type || 'Natural Hazard') + "</strong><br/>" +
-                    "• Hazard: <strong>" + z.hazard + "</strong><br/>" +
-                    "• Population at Risk: <strong>" + z.pop_at_risk.toLocaleString() + " citizens</strong><br/>" +
+                    "• District / Basin: <strong>" + z.district + "</strong> • " + z.basin + " (" + z.elevation_m + "m)<br/>" +
+                    "• Disaster: <strong>" + (z.disaster_type || 'Natural Hazard') + "</strong> — " + z.hazard + "<br/>" +
+                    "• Population at Risk: <strong>" + z.pop_at_risk.toLocaleString() + "</strong> | NDRF Teams: <strong>" + z.ndrf_teams + "</strong><br/>" +
                     "• Alert Level: <span style='background:#fee2e2; color:#991b1b; padding:2px 6px; border-radius:4px; font-weight:bold;'>" + z.status + "</span>" + escalatedBadge + "<br/>" +
                     "<hr style='margin:6px 0; border:none; border-top:1px solid #e2e8f0;'/>" +
-                    "<strong style='color:#0284c7;'>🌧️ Live Weather &amp; Rain Forecast:</strong><br/>" +
-                    "• Current Rain: <strong>" + z.live_rain_now_mm + " mm/h</strong> | Wind: <strong>" + z.wind_kmh + " km/h</strong> | Temp: <strong>" + z.temp_c + "°C</strong><br/>" +
-                    "• 24h Forecast: <strong>" + z.forecast_24h_mm + " mm</strong> (Peak: <strong>" + z.peak_hourly_mm + " mm/h</strong>)<br/>" +
-                    "• 72h Forecast: <strong>" + z.forecast_72h_mm + " mm</strong> | Level: <strong style='color:" + z.rain_alert_color + ";'>" + z.rain_alert_level + "</strong>" +
-                    triggersHtml + "<br/>" +
-                    "• State Helpline: <strong>" + z.helpline + " / 112</strong>"
+                    "<strong style='color:#0284c7;'>🌧️ Live Weather &amp; Rain Forecast (" + z.weather_summary + "):</strong><br/>" +
+                    "• Rain Now: <strong>" + z.live_rain_now_mm + " mm/h</strong> | Prob: <strong>" + z.rain_prob_max + "%</strong><br/>" +
+                    "• 24h Forecast: <strong>" + z.forecast_24h_mm + " mm</strong> (Peak: <strong>" + z.peak_hourly_mm + " mm/h</strong>) | 72h: <strong>" + z.forecast_72h_mm + " mm</strong><br/>" +
+                    "• Wind: <strong>" + z.wind_kmh + " km/h</strong> (Gusts: " + z.wind_gusts_kmh + " km/h) | Pressure: <strong>" + z.pressure_hpa + " hPa</strong><br/>" +
+                    "• Temp: <strong>" + z.temp_c + "°C</strong> (Feels " + z.feels_like_c + "°C) | Humidity: <strong>" + z.humidity_pct + "%</strong><br/>" +
+                    "• Rain Alert: <strong style='color:" + z.rain_alert_color + ";'>" + z.rain_alert_level + "</strong>" +
+                    triggersHtml +
+                    "<hr style='margin:6px 0; border:none; border-top:1px solid #e2e8f0;'/>" +
+                    "• 🛣️ Evac Route: <strong>" + z.evacuation_route + "</strong><br/>" +
+                    "• 🏥 Trauma Hospital: <strong>" + z.hospital_near + "</strong><br/>" +
+                    "• 📞 Helpline: <strong>" + z.helpline + " / 112</strong>" +
+                    "</div>",
+                    {{ maxWidth: 340 }}
                 );
 
                 // 2. Verified Safe Shelter Marker (Green Circle)
@@ -587,8 +612,12 @@ with tab_rain:
                         <strong>Now:</strong> {z.get('live_rain_now_mm', 0.0)} mm/h
                     </div>
                     <div style="font-size:0.82rem; color:#475569;">
-                        🌬️ Wind: <strong>{z.get('wind_kmh', 0.0)} km/h</strong> &nbsp;|&nbsp;
-                        ⚠️ <strong>Triggers:</strong> {triggers}
+                        🌬️ Wind: <strong>{z.get('wind_kmh', 0.0)} km/h</strong> (Gusts {z.get('wind_gusts_kmh', 0.0)}) &nbsp;|&nbsp;
+                        🌡️ {z.get('temp_c', 28.0)}°C &nbsp;|&nbsp;
+                        💧 RH {z.get('humidity_pct', 70)}% &nbsp;|&nbsp;
+                        🧭 {z.get('pressure_hpa', 1010.0)} hPa<br/>
+                        ⚠️ <strong>Triggers:</strong> {triggers} &nbsp;|&nbsp;
+                        🛡️ <strong>NDRF Teams:</strong> {z.get('ndrf_teams', 1)}
                     </div>
                 </div>
                 """, unsafe_allow_html=True)
@@ -731,7 +760,15 @@ with tab_shelters:
                 <span class="pill pill-green">{z['shelter_free']:,} free beds available</span>
             </div>
             <div style="font-size:0.88rem; color:#475569; margin:6px 0;">
-                📍 Territory: <strong>{z['state']}</strong> &nbsp;|&nbsp; Serving Vulnerable Area: <em>{z['name']}</em> &nbsp;|&nbsp; Disaster: <strong>{z.get('disaster_type', 'General Hazard')}</strong>
+                📍 <strong>{z.get('district', '')}, {z['state']}</strong> ({z.get('basin', '')}) &nbsp;|&nbsp;
+                Area: <em>{z['name']}</em> &nbsp;|&nbsp;
+                Disaster: <strong>{z.get('disaster_type', 'General Hazard')}</strong> &nbsp;|&nbsp;
+                Live Rain (24h): <strong>{z.get('forecast_24h_mm', 0.0)} mm</strong>
+            </div>
+            <div style="font-size:0.84rem; color:#334155; margin-bottom:4px;">
+                🛣️ <strong>Evacuation Route:</strong> {z.get('evacuation_route', 'District Highway')} &nbsp;|&nbsp;
+                🏥 <strong>Nearest Trauma Hospital:</strong> {z.get('hospital_near', 'District Hospital')} &nbsp;|&nbsp;
+                🛡️ <strong>NDRF Teams:</strong> {z.get('ndrf_teams', 1)}
             </div>
             <div style="font-size:0.85rem; color:#166534;">
                 ✓ <strong>Total Capacity:</strong> {z['shelter_cap']:,} beds &nbsp;|&nbsp; 

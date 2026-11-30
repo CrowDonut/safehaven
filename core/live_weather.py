@@ -33,6 +33,30 @@ ALERT_RANK = {
 
 OPEN_METEO_BASE_URL = "https://api.open-meteo.com/v1/forecast"
 
+WMO_WEATHER_SUMMARY = {
+    0: "Clear Sky",
+    1: "Mainly Clear",
+    2: "Partly Cloudy",
+    3: "Overcast",
+    45: "Fog",
+    48: "Depositing Rime Fog",
+    51: "Light Drizzle",
+    53: "Moderate Drizzle",
+    55: "Dense Drizzle",
+    61: "Slight Rain",
+    63: "Moderate Rain",
+    65: "Heavy Rain",
+    71: "Slight Snow",
+    73: "Moderate Snow",
+    75: "Heavy Snow",
+    80: "Rain Showers",
+    81: "Heavy Rain Showers",
+    82: "Violent Rain Showers",
+    95: "Thunderstorm",
+    96: "Thunderstorm + Slight Hail",
+    99: "Thunderstorm + Heavy Hail",
+}
+
 
 def classify_rainfall_alert(forecast_24h_mm: float, peak_hourly_mm: float = 0.0) -> Dict[str, str]:
     """
@@ -153,8 +177,14 @@ def _parse_open_meteo_item(item: Dict[str, Any]) -> Dict[str, Any]:
 
     live_rain_now = float(current.get("rain") or current.get("precipitation") or 0.0)
     wind_kmh = float(current.get("wind_speed_10m") or 0.0)
+    wind_gusts_kmh = float(current.get("wind_gusts_10m") or wind_kmh * 1.25)
     temp_c = float(current.get("temperature_2m") or 28.0)
+    feels_like_c = float(current.get("apparent_temperature") or temp_c)
+    humidity_pct = int(current.get("relative_humidity_2m") or 70)
+    pressure_hpa = float(current.get("pressure_msl") or 1010.0)
+    cloud_cover_pct = int(current.get("cloud_cover") or 40)
     weather_code = int(current.get("weather_code") or 0)
+    weather_summary = WMO_WEATHER_SUMMARY.get(weather_code, "Active Weather")
 
     return {
         "live_rain_now_mm": round(live_rain_now, 1),
@@ -163,8 +193,14 @@ def _parse_open_meteo_item(item: Dict[str, Any]) -> Dict[str, Any]:
         "peak_hourly_mm": peak_hourly_mm,
         "rain_prob_max": rain_prob_max,
         "wind_kmh": round(wind_kmh, 1),
+        "wind_gusts_kmh": round(wind_gusts_kmh, 1),
         "temp_c": round(temp_c, 1),
+        "feels_like_c": round(feels_like_c, 1),
+        "humidity_pct": humidity_pct,
+        "pressure_hpa": round(pressure_hpa, 1),
+        "cloud_cover_pct": cloud_cover_pct,
         "weather_code": weather_code,
+        "weather_summary": weather_summary,
         "hourly_times": times[:72],
         "hourly_precip": precip_72h,
         "hourly_prob": probs[:72],
@@ -208,6 +244,7 @@ def generate_offline_fallback_weather(zones: List[Dict[str, Any]]) -> Dict[str, 
         hourly_prob = [min(95, int(35 + base_24h * 0.4)) for _ in range(72)]
         hourly_times = [f"T+{h:02d}h" for h in range(72)]
 
+        w_code = 65 if base_24h >= 64.5 else (0 if dtype == "Heatwave" else 3)
         fallback[z["id"]] = {
             "live_rain_now_mm": now_mm,
             "forecast_24h_mm": round(base_24h, 1),
@@ -215,8 +252,14 @@ def generate_offline_fallback_weather(zones: List[Dict[str, Any]]) -> Dict[str, 
             "peak_hourly_mm": round(peak_1h, 1),
             "rain_prob_max": max(hourly_prob),
             "wind_kmh": wind,
+            "wind_gusts_kmh": round(wind * 1.35, 1),
             "temp_c": temp,
-            "weather_code": 65 if base_24h >= 64.5 else 3,
+            "feels_like_c": round(temp + 2.5, 1),
+            "humidity_pct": 88 if base_24h >= 64.5 else (28 if dtype == "Heatwave" else 68),
+            "pressure_hpa": 996.0 if dtype == "Cyclone" else 1008.0,
+            "cloud_cover_pct": 92 if base_24h >= 64.5 else 35,
+            "weather_code": w_code,
+            "weather_summary": WMO_WEATHER_SUMMARY.get(w_code, "Active Weather"),
             "hourly_times": hourly_times,
             "hourly_precip": hourly_precip,
             "hourly_prob": hourly_prob,
@@ -248,7 +291,7 @@ def fetch_live_weather_batch(
                 {
                     "latitude": lats,
                     "longitude": lons,
-                    "current": "temperature_2m,precipitation,rain,weather_code,wind_speed_10m",
+                    "current": "temperature_2m,apparent_temperature,relative_humidity_2m,precipitation,rain,weather_code,cloud_cover,pressure_msl,wind_speed_10m,wind_gusts_10m",
                     "hourly": "precipitation,rain,precipitation_probability",
                     "forecast_days": 3,
                     "timezone": "Asia/Kolkata",
@@ -298,7 +341,13 @@ def enrich_zones_with_weather(
                 "peak_hourly_mm": w.get("peak_hourly_mm", 0.0),
                 "rain_prob_max": w.get("rain_prob_max", 0),
                 "wind_kmh": w.get("wind_kmh", 0.0),
+                "wind_gusts_kmh": w.get("wind_gusts_kmh", 0.0),
                 "temp_c": w.get("temp_c", 28.0),
+                "feels_like_c": w.get("feels_like_c", 28.0),
+                "humidity_pct": w.get("humidity_pct", 70),
+                "pressure_hpa": w.get("pressure_hpa", 1010.0),
+                "cloud_cover_pct": w.get("cloud_cover_pct", 40),
+                "weather_summary": w.get("weather_summary", "Active Weather"),
                 "hourly_times": w.get("hourly_times", []),
                 "hourly_precip": w.get("hourly_precip", []),
                 "hourly_prob": w.get("hourly_prob", []),
