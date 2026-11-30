@@ -367,3 +367,112 @@ def compute_zone_resource_needs(zones: List[Dict[str, Any]]) -> List[Dict[str, A
 
     needs.sort(key=lambda x: x["urgency_score"], reverse=True)
     return needs
+
+
+USGS_EARTHQUAKE_API = "https://earthquake.usgs.gov/fdsnws/event/1/query"
+
+
+def fetch_usgs_india_earthquakes(
+    min_mag: float = 3.5,
+    limit: int = 15,
+    timeout: int = 8,
+) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """
+    Fetches recent seismic events (M >= min_mag) in and around India from the
+    USGS Earthquake Hazards Program GeoJSON API. Falls back gracefully offline.
+    """
+    fetched_at = datetime.now().strftime("%d %b %Y, %I:%M %p IST")
+    try:
+        params = urllib.parse.urlencode({
+            "format": "geojson",
+            "minmagnitude": min_mag,
+            "minlatitude": 5.0,
+            "maxlatitude": 38.0,
+            "minlongitude": 67.0,
+            "maxlongitude": 98.0,
+            "limit": limit,
+            "orderby": "time",
+        })
+        req = urllib.request.Request(
+            f"{USGS_EARTHQUAKE_API}?{params}",
+            headers={"User-Agent": "SafeHaven-India/1.0"},
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+
+        quakes: List[Dict[str, Any]] = []
+        for feat in data.get("features", []):
+            props = feat.get("properties", {}) or {}
+            geom = feat.get("geometry", {}) or {}
+            coords = geom.get("coordinates", [0.0, 0.0, 10.0])
+            lon, lat = float(coords[0]), float(coords[1])
+            depth_km = round(float(coords[2]), 1) if len(coords) > 2 else 10.0
+            mag = round(float(props.get("mag") or 0.0), 1)
+            ts_ms = props.get("time") or 0
+            time_str = (
+                datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).strftime("%d %b %Y, %H:%M UTC")
+                if ts_ms
+                else "Recent"
+            )
+            severity = "CRITICAL" if mag >= 5.5 else ("HIGH" if mag >= 4.5 else "ADVISORY")
+            quakes.append({
+                "id": feat.get("id", "EQ"),
+                "source": "USGS Seismic",
+                "title": props.get("title", f"M {mag} Earthquake"),
+                "place": props.get("place", "India Region"),
+                "mag": mag,
+                "depth_km": depth_km,
+                "lat": lat,
+                "lon": lon,
+                "time_str": time_str,
+                "url": props.get("url", "https://earthquake.usgs.gov"),
+                "severity": severity,
+            })
+
+        return quakes, {"source": "usgs_live", "fetched_at": fetched_at, "error": None}
+    except (urllib.error.URLError, TimeoutError, ValueError, OSError) as exc:
+        fallback = [
+            {"id": "EQ-DEMO-1", "source": "USGS (Demo)", "title": "M 4.6 - Chamoli-Joshimath Himalayan Belt", "place": "Uttarakhand, India", "mag": 4.6, "depth_km": 10.0, "lat": 30.52, "lon": 79.55, "time_str": "Recent", "url": "https://earthquake.usgs.gov", "severity": "HIGH"},
+            {"id": "EQ-DEMO-2", "source": "USGS (Demo)", "title": "M 4.2 - Andaman & Nicobar Trench", "place": "Port Blair Region, India", "mag": 4.2, "depth_km": 24.0, "lat": 11.75, "lon": 92.85, "time_str": "Recent", "url": "https://earthquake.usgs.gov", "severity": "ADVISORY"},
+            {"id": "EQ-DEMO-3", "source": "USGS (Demo)", "title": "M 4.1 - Indo-Burma Manipur Border", "place": "Imphal East, Manipur", "mag": 4.1, "depth_km": 18.0, "lat": 24.85, "lon": 94.15, "time_str": "Recent", "url": "https://earthquake.usgs.gov", "severity": "ADVISORY"},
+        ]
+        return fallback, {"source": "usgs_fallback", "fetched_at": fetched_at, "error": str(exc)}
+
+
+def find_nearest_shelters(
+    origin_lat: float,
+    origin_lon: float,
+    zones: List[Dict[str, Any]],
+    top_k: int = 3,
+) -> List[Dict[str, Any]]:
+    """
+    Finds the top_k closest verified shelters with available beds from a given
+    (origin_lat, origin_lon) coordinate using great-circle Haversine distance.
+    """
+    results: List[Dict[str, Any]] = []
+    for z in zones:
+        if z.get("shelter_free", 0) <= 0:
+            continue
+        s_lat = float(z.get("shelter_lat", z["lat"]))
+        s_lon = float(z.get("shelter_lon", z["lon"]))
+        dist_km = round(_haversine_km(origin_lat, origin_lon, s_lat, s_lon), 1)
+        gmaps_url = f"https://www.google.com/maps/dir/?api=1&origin={origin_lat},{origin_lon}&destination={s_lat},{s_lon}"
+        results.append({
+            "zone_id": z.get("id"),
+            "shelter_near": z.get("shelter_near"),
+            "shelter_type": z.get("shelter_type", "Shelter"),
+            "shelter_address": z.get("shelter_address", z.get("shelter_near")),
+            "state": z.get("state"),
+            "district": z.get("district", ""),
+            "shelter_lat": s_lat,
+            "shelter_lon": s_lon,
+            "shelter_free": z.get("shelter_free", 0),
+            "shelter_cap": z.get("shelter_cap", 0),
+            "distance_km": dist_km,
+            "est_drive_mins": max(5, round(dist_km / 35.0 * 60)),
+            "helpline": z.get("helpline", "112"),
+            "rain_24h_mm": z.get("forecast_24h_mm", 0.0),
+            "gmaps_url": gmaps_url,
+        })
+    results.sort(key=lambda x: x["distance_km"])
+    return results[:top_k]
